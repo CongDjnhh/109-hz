@@ -45,7 +45,8 @@ class NativeAudioBridge(
     private val context: Context,
     private val webView: WebView,
     private val onReloadWebUi: () -> Unit,
-    private val onRequestNotificationPermission: () -> Unit
+    private val onRequestNotificationPermission: () -> Unit,
+    private val onApplySystemTheme: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     private val app = context.applicationContext as App
     private val repo = app.repository
@@ -739,6 +740,11 @@ class NativeAudioBridge(
             }
             webView.performHapticFeedback(code)
         }
+    }
+
+    @JavascriptInterface
+    fun setSystemTheme(bgHex: String, isLight: Boolean) {
+        onApplySystemTheme(bgHex, isLight)
     }
 
     @JavascriptInterface

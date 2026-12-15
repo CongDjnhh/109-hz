@@ -26,7 +26,14 @@
         </div>
       </div>
       <div class="header-right">
-        <span class="pill-badge" id="ui-version-badge">2.2.0</span>
+        <button type="button" class="icon-circle-btn header-theme-btn" id="btn-open-themes" title="Đổi giao diện màu" aria-label="Đổi giao diện màu">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+            <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+            <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
+          </svg>
+        </button>
+        <span class="pill-badge" id="ui-version-badge">2.3.0</span>
       </div>
     </header>
 
@@ -151,6 +158,20 @@
 
       <!-- TAB 3: SETTINGS -->
       <section class="tab-view" id="view-settings" aria-label="Cài đặt">
+        <!-- Theme Studio Card -->
+        <div class="studio-card" id="theme-studio-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">THEME STUDIO · PHONG CÁCH ĐA ỨNG DỤNG</p>
+              <h2 class="card-heading">Bảng màu giao diện</h2>
+            </div>
+            <span class="pill-badge" id="active-theme-badge">109 Hz Gold</span>
+          </div>
+          <p class="card-desc">Chọn nhanh 15 bảng màu lấy cảm hứng từ Spotify, Apple Music, TIDAL, YouTube Music, Qobuz, SoundCloud...</p>
+          <div class="theme-rail" id="settings-theme-rail"></div>
+          <button type="button" class="btn-surface btn-full" id="btn-all-themes">Xem tất cả 15 bảng màu</button>
+        </div>
+
         <!-- Audio DSP Studio -->
         <div class="studio-card">
           <div class="card-row-head">
@@ -196,9 +217,9 @@
               <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
               <h2 class="card-heading">Phiên bản giao diện</h2>
             </div>
-            <span class="pill-badge" id="settings-version-pill">2.2.0</span>
+            <span class="pill-badge" id="settings-version-pill">2.3.0</span>
           </div>
-          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.2.0</p>
+          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.3.0</p>
 
           <div class="ota-btn-row">
             <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
@@ -233,6 +254,7 @@
           <div class="art-fallback" id="mini-art-fallback" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           </div>
+          <span class="eq-wave mini-eq-wave" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
         <div class="mini-meta">
           <strong id="mini-title">Chưa phát bài nào</strong>
@@ -240,9 +262,9 @@
         </div>
       </div>
       <div class="mini-controls">
-        <button type="button" class="icon-circle-btn mini-play-btn" id="mini-play-btn" aria-label="Phát hoặc tạm dừng">
-          <svg id="mini-ic-play" viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          <svg id="mini-ic-pause" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        <button type="button" class="icon-circle-btn mini-play-btn play-morph-btn" id="mini-play-btn" aria-label="Phát hoặc tạm dừng">
+          <svg class="ic-play" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="ic-pause" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
         </button>
         <button type="button" class="icon-circle-btn" id="mini-next-btn" aria-label="Bài tiếp theo">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M5 5v14l10-7z"/><rect x="16" y="5" width="2.5" height="14" rx="1"/></svg>
@@ -286,7 +308,10 @@
             <path d="m6 9 6 6 6-6"/>
           </svg>
         </button>
-        <div class="np-status-pill" id="np-codec-pill">109 HZ · PURE AUDIO</div>
+        <div class="np-status-pill" id="np-status-wrap">
+          <span class="eq-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="np-codec-pill">109 HZ · PURE AUDIO</span>
+        </div>
         <button type="button" class="icon-circle-btn" id="btn-np-eq" aria-label="Mở Equalizer">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
@@ -333,9 +358,9 @@
         <button type="button" class="np-skip-btn" id="np-prev-btn" aria-label="Bài trước">
           <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><rect x="5" y="5" width="2.8" height="14" rx="1"/><path d="M19 5v14L9 12z"/></svg>
         </button>
-        <button type="button" class="np-play-btn" id="np-play-btn" aria-label="Phát hoặc tạm dừng">
-          <svg id="np-ic-play" viewBox="0 0 24 24" width="32" height="32" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          <svg id="np-ic-pause" viewBox="0 0 24 24" width="32" height="32" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>
+        <button type="button" class="np-play-btn play-morph-btn" id="np-play-btn" aria-label="Phát hoặc tạm dừng">
+          <svg class="ic-play" viewBox="0 0 24 24" width="32" height="32" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="ic-pause" viewBox="0 0 24 24" width="32" height="32" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>
         </button>
         <button type="button" class="np-skip-btn" id="np-next-btn" aria-label="Bài tiếp theo">
           <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M5 5v14l10-7z"/><rect x="16.2" y="5" width="2.8" height="14" rx="1"/></svg>

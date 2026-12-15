@@ -30,7 +30,7 @@ import java.net.URLConnection
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-    private lateinit var bridge: NativeAudioBridge
+    private var bridge: NativeAudioBridge? = null
     private var topInsetDp = 24
     private var bottomInsetDp = 16
 
@@ -90,11 +90,11 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 injectSafeAreaInsets()
-                bridge.requestState()
+                bridge?.requestState()
             }
         }
 
-        bridge = NativeAudioBridge(
+        val nativeBridge = NativeAudioBridge(
             context = this,
             webView = webView,
             onReloadWebUi = {
@@ -103,10 +103,21 @@ class MainActivity : AppCompatActivity() {
                     webView.loadUrl(APP_ENTRY_URL)
                 }
             },
-            onRequestNotificationPermission = ::ensureNotificationPermission
+            onRequestNotificationPermission = ::ensureNotificationPermission,
+            onApplySystemTheme = { bgHex, isLight ->
+                runOnUiThread {
+                    val parsed = runCatching { Color.parseColor(bgHex) }.getOrNull() ?: Color.parseColor("#0A0A0C")
+                    webView.setBackgroundColor(parsed)
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = isLight
+                        isAppearanceLightNavigationBars = isLight
+                    }
+                }
+            }
         )
+        bridge = nativeBridge
 
-        webView.addJavascriptInterface(bridge, "NativeAudio")
+        webView.addJavascriptInterface(nativeBridge, "NativeAudio")
         setContentView(webView)
         webView.loadUrl(APP_ENTRY_URL)
 
@@ -157,13 +168,13 @@ class MainActivity : AppCompatActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val urlMatch = Regex("https?://\\S+").find(sharedText)?.value
             if (!urlMatch.isNullOrBlank() && YouTubeExtractor.isSupportedYouTubeUrl(urlMatch)) {
-                bridge.importLink(urlMatch)
+                bridge?.importLink(urlMatch)
             }
         }
     }
 
     override fun onDestroy() {
-        bridge.release()
+        bridge?.release()
         webView.destroy()
         super.onDestroy()
     }

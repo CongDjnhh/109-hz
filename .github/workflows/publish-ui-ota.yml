@@ -26,23 +26,31 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Package ui-bundle.zip & manifest.json
         run: |
           mkdir -p dist_ota
           python3 - << 'EOF'
-          import hashlib, json, os, time, zipfile
+          import hashlib, json, os, subprocess, zipfile
           from pathlib import Path
 
           ui_dir = Path("app/src/main/assets/ui")
           zip_path = Path("dist_ota/ui-bundle.zip")
           with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
               for f in sorted(ui_dir.rglob("*")):
-                  if f.is_file():
+                  if f.is_file() and f.name != "ui-version.txt":
                       zf.write(f, arcname=f.relative_to(ui_dir).as_posix())
           sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
-          base_ver = "2.2.0"
-          version = f"{base_ver}-ota.{run_num}"
+          ver_file = ui_dir / "ui-version.txt"
+          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "2.3.0"
+          changed = subprocess.run(
+              ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
+              capture_output=True, text=True
+          ).stdout.splitlines()
+          is_apk_release = "app/build.gradle.kts" in changed
+          version = base_ver if is_apk_release else f"{base_ver}-ota.{run_num}"
           notes = os.environ.get("OTA_NOTES", "Cập nhật giao diện 109 Hz")
           Path("dist_ota/manifest.json").write_text(
               json.dumps({"version": version, "bundleUrl": "ui-bundle.zip", "sha256": sha, "notes": notes}, ensure_ascii=False, indent=2),

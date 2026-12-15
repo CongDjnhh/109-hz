@@ -12,11 +12,116 @@
 
   const SPEEDS = [1.0, 1.25, 1.5, 2.0, 0.75];
 
+  const THEMES = [
+    { id: "obsidian-gold", name: "109 Hz Gold", source: "109 Hz Signature", bg: "#0a0a0c", surface: "#121216", surface2: "#1a1a20", text: "#f3f3f5", text2: "#a5a5b0", text3: "#8c8c96", accent: "#dfb785", accentDeep: "#c5a059", btnFg: "#0a0a0c", light: false },
+    { id: "spotify-emerald", name: "Spotify Emerald", source: "Spotify Dark", bg: "#121212", surface: "#181818", surface2: "#242424", text: "#ffffff", text2: "#b3b3b3", text3: "#9a9a9a", accent: "#1db954", accentDeep: "#169c46", btnFg: "#041208", light: false },
+    { id: "ytm-crimson", name: "YouTube Crimson", source: "YT Music OLED", bg: "#030303", surface: "#141414", surface2: "#212121", text: "#ffffff", text2: "#aaaaaa", text3: "#8f8f8f", accent: "#ff2d55", accentDeep: "#cc0029", btnFg: "#ffffff", light: false },
+    { id: "apple-ruby", name: "Apple Ruby", source: "Apple Music Dark", bg: "#0f0c10", surface: "#1b161d", surface2: "#261f29", text: "#f9f7fa", text2: "#b7aebc", text3: "#948b99", accent: "#fa243c", accentDeep: "#d61830", btnFg: "#ffffff", light: false },
+    { id: "tidal-cyan", name: "TIDAL Studio", source: "TIDAL HiFi", bg: "#000000", surface: "#111417", surface2: "#1a2026", text: "#f5f9fc", text2: "#9fb0bf", text3: "#8294a3", accent: "#00ffff", accentDeep: "#00b8c4", btnFg: "#001417", light: false },
+    { id: "qobuz-sapphire", name: "Qobuz Sapphire", source: "Qobuz Studio", bg: "#090f1a", surface: "#111a2b", surface2: "#19263d", text: "#f0f5ff", text2: "#9eb3d6", text3: "#7e95bd", accent: "#4e8ff7", accentDeep: "#2b6ee0", btnFg: "#041126", light: false },
+    { id: "soundcloud-ember", name: "SoundCloud Ember", source: "SoundCloud Dark", bg: "#111111", surface: "#1b1b1b", surface2: "#272422", text: "#f7f5f3", text2: "#b5aba4", text3: "#968c85", accent: "#ff5500", accentDeep: "#d44400", btnFg: "#ffffff", light: false },
+    { id: "deezer-violet", name: "Deezer Ultraviolet", source: "Deezer Flow", bg: "#0f0c14", surface: "#181322", surface2: "#231c31", text: "#f6f2fc", text2: "#b8add0", text3: "#968bb0", accent: "#a238ff", accentDeep: "#7b1fe0", btnFg: "#ffffff", light: false },
+    { id: "amazon-teal", name: "Amazon Teal", source: "Amazon Unlimited", bg: "#071316", surface: "#0e2025", surface2: "#152d34", text: "#eff9fb", text2: "#99bac2", text3: "#7e9ea6", accent: "#25d1da", accentDeep: "#14a7b0", btnFg: "#031518", light: false },
+    { id: "bandcamp-coastal", name: "Bandcamp Coastal", source: "Bandcamp Indie", bg: "#0e1416", surface: "#161f22", surface2: "#1f2b2f", text: "#f2f7f8", text2: "#a0b6bc", text3: "#83999f", accent: "#629aa9", accentDeep: "#477c8a", btnFg: "#061316", light: false },
+    { id: "rose-gold-hires", name: "Rose Gold Hi-Res", source: "Audiophile Copper", bg: "#100c0d", surface: "#1a1416", surface2: "#251c1f", text: "#fbf5f6", text2: "#bfa8ae", text3: "#9b858b", accent: "#e5a49b", accentDeep: "#c67c72", btnFg: "#170c0d", light: false },
+    { id: "amoled-mono", name: "AMOLED Pure Mono", source: "Monolith Minimal", bg: "#000000", surface: "#111111", surface2: "#1c1c1c", text: "#ffffff", text2: "#b0b0b0", text3: "#8f8f8f", accent: "#f3f3f5", accentDeep: "#c8c8ce", btnFg: "#000000", light: false },
+    { id: "cyberpunk-neon", name: "Neon Synthwave", source: "Night Drive", bg: "#080612", surface: "#130e24", surface2: "#1e1636", text: "#fbf6ff", text2: "#b7a6d4", text3: "#9483b5", accent: "#ff2e93", accentDeep: "#cc1972", btnFg: "#ffffff", light: false },
+    { id: "apple-light", name: "Apple Light Classic", source: "Apple Music Sáng", bg: "#f5f5f7", surface: "#ffffff", surface2: "#ebebf0", text: "#111116", text2: "#555562", text3: "#6b6b78", accent: "#fa243c", accentDeep: "#d61830", btnFg: "#ffffff", light: true },
+    { id: "paper-warm", name: "Vinyl Paper Warm", source: "Editorial Sáng", bg: "#f7f3eb", surface: "#fffdf8", surface2: "#efe7d8", text: "#1c1710", text2: "#5e5344", text3: "#756958", accent: "#9a6b2f", accentDeep: "#7a5220", btnFg: "#ffffff", light: true }
+  ];
+
+  function hexToRgba(hex, alpha) {
+    const clean = hex.replace("#", "");
+    const num = parseInt(clean.length === 3 ? clean.replace(/(.)/g, "$1$1") : clean, 16);
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
+  }
+
+  function applyTheme(themeId, persist) {
+    const t = THEMES.find(function (x) { return x.id === themeId; }) || THEMES[0];
+    uiState.activeThemeId = t.id;
+    const root = document.documentElement.style;
+    root.setProperty("--bg", t.bg);
+    root.setProperty("--surface", t.surface);
+    root.setProperty("--surface-2", t.surface2);
+    root.setProperty("--glass-bg", hexToRgba(t.surface, 0.9));
+    root.setProperty("--nav-bg", hexToRgba(t.bg, 0.94));
+    root.setProperty("--chip-bg", t.light ? "rgba(17,17,22,0.07)" : "rgba(255,255,255,0.07)");
+    root.setProperty("--art-bg", "linear-gradient(145deg, " + t.surface + ", " + t.surface2 + ")");
+    root.setProperty("--line", t.light ? "rgba(17,17,22,0.10)" : "rgba(255,255,255,0.09)");
+    root.setProperty("--line-gold", hexToRgba(t.accent, 0.42));
+    root.setProperty("--text", t.text);
+    root.setProperty("--text-2", t.text2);
+    root.setProperty("--text-3", t.text3);
+    root.setProperty("--gold", t.accent);
+    root.setProperty("--gold-deep", t.accentDeep);
+    root.setProperty("--gold-soft", hexToRgba(t.accent, t.light ? 0.12 : 0.16));
+    root.setProperty("--btn-fg", t.btnFg);
+    root.setProperty("--np-tint", hexToRgba(t.accent, 0.28));
+
+    const badge = document.getElementById("active-theme-badge");
+    if (badge) badge.textContent = t.name;
+
+    if (persist) {
+      try { localStorage.setItem("109hz_theme", t.id); } catch (e) {}
+    }
+    if (bridge() && typeof bridge().setSystemTheme === "function") {
+      bridge().setSystemTheme(t.bg, Boolean(t.light));
+    }
+    renderThemeRail();
+  }
+
+  function createThemeSwatch(t) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "theme-swatch" + (uiState.activeThemeId === t.id ? " is-active" : "");
+    btn.innerHTML =
+      '<div class="theme-dots">' +
+      '<i style="background:' + t.bg + '"></i>' +
+      '<i style="background:' + t.surface2 + '"></i>' +
+      '<i style="background:' + t.accent + '"></i>' +
+      "</div><strong></strong><span></span>";
+    btn.querySelector("strong").textContent = t.name;
+    btn.querySelector("span").textContent = t.source;
+    btn.addEventListener("click", function () {
+      triggerHaptic("confirm");
+      applyTheme(t.id, true);
+      if (!modalBackdrop.hidden && uiState.themeModalOpen) {
+        renderThemeGrid(modalBody);
+      }
+      showToast("Đã đổi giao diện: " + t.name);
+    });
+    return btn;
+  }
+
+  function renderThemeRail() {
+    const rail = document.getElementById("settings-theme-rail");
+    if (!rail) return;
+    rail.innerHTML = "";
+    THEMES.forEach(function (t) {
+      rail.appendChild(createThemeSwatch(t));
+    });
+  }
+
+  function renderThemeGrid(container) {
+    container.innerHTML = "";
+    const grid = document.createElement("div");
+    grid.className = "theme-grid";
+    THEMES.forEach(function (t) {
+      grid.appendChild(createThemeSwatch(t));
+    });
+    container.appendChild(grid);
+  }
+
   const uiState = {
     activeTab: "library",
     libraryFilter: "all",
+    activeThemeId: "obsidian-gold",
     nowPlayingOpen: false,
     queueModalOpen: false,
+    themeModalOpen: false,
     searchQuery: "",
     isSeeking: false,
     lastExtractedThumb: null,
@@ -141,6 +246,7 @@
 
   function openModal(title, builderFn, opts) {
     uiState.queueModalOpen = Boolean(opts && opts.isQueue);
+    uiState.themeModalOpen = Boolean(opts && opts.isThemes);
     modalTitle.textContent = title;
     modalBody.innerHTML = "";
     builderFn(modalBody);
@@ -149,6 +255,7 @@
 
   function closeModal() {
     uiState.queueModalOpen = false;
+    uiState.themeModalOpen = false;
     modalBackdrop.hidden = true;
   }
 
@@ -200,7 +307,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "2.2.0";
+    const ver = s.ota ? s.ota.activeVersion : "2.3.0";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = "Kho ẩn: " + formatBytes(s.cacheBytes);
@@ -223,14 +330,10 @@
     const playlists = s.playlists || [];
 
     if (!playlists.length) {
-      const emptyBtn = document.createElement("button");
-      emptyBtn.type = "button";
-      emptyBtn.className = "pl-card";
-      emptyBtn.innerHTML = '<div class="pl-cover">' + musicNoteSvg(24) + '</div><p class="pl-name">Chưa có playlist</p><p class="pl-sub">Bấm Thêm nhạc</p>';
-      emptyBtn.addEventListener("click", function () { switchTab("add"); });
-      rail.appendChild(emptyBtn);
+      rail.hidden = true;
       return;
     }
+    rail.hidden = false;
 
     playlists.forEach(function (pl) {
       const card = document.createElement("button");
@@ -341,10 +444,18 @@
     toolbar.hidden = !hasAnyCollection;
 
     if (!hasAnyCollection) {
-      const empty = document.createElement("div");
-      empty.className = "empty-box";
-      empty.innerHTML = "<strong>Thư viện đang trống</strong><br/>Chuyển sang mục <b>Thêm nhạc</b> và dán link YouTube playlist để nghe offline.";
-      listEl.appendChild(empty);
+      const hero = document.createElement("div");
+      hero.className = "empty-hero";
+      hero.innerHTML =
+        '<div class="empty-hero-icon">' + musicNoteSvg(26) + "</div>" +
+        "<h3>Thư viện nhạc của bạn đang trống</h3>" +
+        "<p>Dán link YouTube Playlist hoặc bài hát để lưu đệm chất lượng gốc và nghe offline hoàn toàn.</p>" +
+        '<button type="button" class="btn-gold" id="btn-empty-go-add">Dán link YouTube ngay</button>';
+      hero.querySelector("#btn-empty-go-add").addEventListener("click", function () {
+        triggerHaptic("confirm");
+        switchTab("add");
+      });
+      listEl.appendChild(hero);
       return;
     }
 
@@ -388,7 +499,8 @@
       t.textContent = tr.title;
       const sub = document.createElement("p");
       sub.className = "tr-sub";
-      sub.textContent = tr.artist + " · " + tr.durationText + (tr.bitrateKbps > 0 ? " · " + tr.codec.toUpperCase() + " " + tr.bitrateKbps + "k" : "");
+      const codecShort = tr.codec ? " · " + tr.codec.split(" ")[0].toUpperCase() + (tr.bitrateKbps > 0 ? " " + tr.bitrateKbps + "k" : "") : "";
+      sub.textContent = tr.artist + " · " + tr.durationText + codecShort;
       info.appendChild(t);
       info.appendChild(sub);
 
@@ -396,7 +508,8 @@
       status.className = "tr-status";
       if (tr.cacheState === "CACHED") {
         status.classList.add("is-cached");
-        status.textContent = "✓ Offline";
+        status.textContent = "✓";
+        status.title = "Sẵn sàng Offline";
       } else if (tr.cacheState === "CACHING") {
         status.classList.add("is-caching");
         status.textContent = tr.cacheProgress + "%";
@@ -606,10 +719,15 @@
       npFallback.hidden = false;
     }
 
-    document.getElementById("mini-ic-play").hidden = Boolean(p.isPlaying);
-    document.getElementById("mini-ic-pause").hidden = !p.isPlaying;
-    document.getElementById("np-ic-play").hidden = Boolean(p.isPlaying);
-    document.getElementById("np-ic-pause").hidden = !p.isPlaying;
+    const playing = Boolean(p.isPlaying);
+    mini.classList.toggle("is-playing", playing);
+    npSheet.classList.toggle("is-playing", playing);
+    const miniPlayBtn = document.getElementById("mini-play-btn");
+    const npPlayBtn = document.getElementById("np-play-btn");
+    miniPlayBtn.classList.toggle("is-playing", playing);
+    npPlayBtn.classList.toggle("is-playing", playing);
+    miniPlayBtn.setAttribute("aria-pressed", playing ? "true" : "false");
+    npPlayBtn.setAttribute("aria-pressed", playing ? "true" : "false");
 
     document.getElementById("np-title").textContent = p.title;
     document.getElementById("np-artist").textContent = p.artist;
@@ -627,6 +745,7 @@
 
     if (!uiState.isSeeking) {
       document.getElementById("np-seek").value = Math.round(pct * 10);
+      document.documentElement.style.setProperty("--seek-pct", pct.toFixed(1) + "%");
       document.getElementById("np-time-cur").textContent = formatDuration(p.positionMs / 1000);
     }
     document.getElementById("np-time-dur").textContent = formatDuration(p.durationMs / 1000);
@@ -649,6 +768,21 @@
   }
 
   // Event Listeners
+  function openThemeModal() {
+    triggerHaptic("tick");
+    openModal("Chọn bảng màu giao diện (15 Theme)", function (body) {
+      renderThemeGrid(body);
+    }, { isThemes: true });
+  }
+  document.getElementById("btn-open-themes").addEventListener("click", openThemeModal);
+  document.getElementById("btn-all-themes").addEventListener("click", openThemeModal);
+
+  try {
+    applyTheme(localStorage.getItem("109hz_theme") || "obsidian-gold", false);
+  } catch (e) {
+    applyTheme("obsidian-gold", false);
+  }
+
   document.querySelectorAll(".filter-chip").forEach(function (chip) {
     chip.addEventListener("click", function () {
       uiState.libraryFilter = chip.dataset.filter || "all";
@@ -817,6 +951,8 @@
   const seekEl = document.getElementById("np-seek");
   seekEl.addEventListener("input", function () {
     uiState.isSeeking = true;
+    const pct = Number(seekEl.value) / 10;
+    document.documentElement.style.setProperty("--seek-pct", pct.toFixed(1) + "%");
     const dur = uiState.native && uiState.native.player ? uiState.native.player.durationMs : 0;
     const pos = (Number(seekEl.value) / 1000) * dur;
     document.getElementById("np-time-cur").textContent = formatDuration(pos / 1000);
@@ -1133,12 +1269,12 @@
       },
       ota: {
         manifestUrl: "https://congdjnhh.github.io/109-hz/manifest.json",
-        activeVersion: "2.2.0",
+        activeVersion: "2.3.0",
         availableVersion: null,
         availableNotes: "",
         isCustomBundleActive: false,
         isChecking: false,
-        lastStatus: "Đang dùng giao diện gốc 2.2.0"
+        lastStatus: "Đang dùng giao diện gốc 2.3.0"
       }
     });
   }
