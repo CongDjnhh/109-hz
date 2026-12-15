@@ -1,0 +1,748 @@
+package com.ytaudio.offline.bridge
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.ytaudio.offline.App
+import com.ytaudio.offline.audio.SmartShuffleEngine
+import com.ytaudio.offline.audio.SmartTrackRef
+import com.ytaudio.offline.data.model.CacheState
+import com.ytaudio.offline.data.model.PlaylistEntity
+import com.ytaudio.offline.data.model.TrackEntity
+import com.ytaudio.offline.data.network.AudioQualityPref
+import com.ytaudio.offline.data.network.YouTubeExtractor
+import com.ytaudio.offline.ota.OtaState
+import com.ytaudio.offline.service.OfflineSyncService
+import com.ytaudio.offline.service.PlaybackService
+import com.ytaudio.offline.service.PlaybackSnapshot
+import com.ytaudio.offline.service.SyncStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+class NativeAudioBridge(
+    private val context: Context,
+    private val webView: WebView,
+    private val onReloadWebUi: () -> Unit,
+    private val onRequestNotificationPermission: () -> Unit
+) {
+    private val app = context.applicationContext as App
+    private val repo = app.repository
+    private val effects = app.audioEffects
+    private val ota = app.otaUpdater
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val selectedPlaylistId = MutableStateFlow<String?>(null)
+    private val isImporting = MutableStateFlow(false)
+    private val toastMessage = MutableStateFlow<String?>(null)
+    private val qualityPref = MutableStateFlow(repo.getQualityPref())
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var pendingControllerWaiter: CompletableDeferred<MediaController?>? = null
+    private var pendingPlayJob: Job? = null
+    private var lastPlaylists: List<PlaylistEntity> = emptyList()
+    private var lastTracks: List<TrackEntity> = emptyList()
+    private var lastReportedPlaybackError: String? = null
+    private var restoredOnce = false
+
+    init {
+        connectController()
+        observeStateForJs()
+        scope.launch {
+            ota.checkAvailableSilently()
+        }
+    }
+
+    private fun connectController() {
+        val waiter = CompletableDeferred<MediaController?>()
+        pendingControllerWaiter = waiter
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            val connected = runCatching { future.get() }.getOrNull()
+            controller = connected
+            waiter.complete(connected)
+            if (connected != null) {
+                maybeRestoreLastSession()
+            }
+        }, ContextCompat.getMainExecutor(app))
+    }
+
+    private suspend fun ensureController(): MediaController? {
+        controller?.takeIf { it.isConnected }?.let { return it }
+        val inFlight = pendingControllerWaiter?.takeIf { !it.isCompleted }
+        if (inFlight != null) {
+            return withTimeoutOrNull(4_000L) { inFlight.await() }?.takeIf { it.isConnected }
+        }
+        connectController()
+        val waiter = pendingControllerWaiter ?: return null
+        return withTimeoutOrNull(4_000L) { waiter.await() }?.takeIf { it.isConnected }
+    }
+
+    private fun maybeRestoreLastSession() {
+        if (restoredOnce) return
+        val ctrl = controller ?: return
+        if (ctrl.mediaItemCount > 0) {
+            restoredOnce = true
+            return
+        }
+        val prefs = app.getSharedPreferences("yt_playback_prefs", Context.MODE_PRIVATE)
+        val savedPlId = prefs.getString("last_playlist_id", null) ?: return
+        val savedTrackId = prefs.getString("last_track_id", null) ?: return
+        val savedPos = prefs.getLong("last_position_ms", 0L).coerceAtLeast(0L)
+        restoredOnce = true
+
+        scope.launch {
+            val tracks = repo.getTracksForPlaylist(savedPlId)
+            val cached = tracks.filter { isPlayableLocalTrack(it) }
+            val startIdx = cached.indexOfFirst { it.id == savedTrackId }
+            if (cached.isNotEmpty() && startIdx >= 0) {
+                if (selectedPlaylistId.value == null) selectedPlaylistId.value = savedPlId
+                ctrl.setMediaItems(cached.map { buildLocalMediaItem(it) }, startIdx, savedPos)
+                ctrl.prepare()
+                ctrl.pause()
+                PlaybackService.activeInstance?.emitSnapshot()
+            }
+        }
+    }
+
+    private fun observeStateForJs() {
+        scope.launch {
+            combine(
+                repo.observePlaylists(),
+                repo.observeAllTracks(),
+                selectedPlaylistId,
+                OfflineSyncService.syncState,
+                PlaybackService.snapshot,
+                effects.state,
+                ota.state,
+                isImporting,
+                toastMessage,
+                qualityPref
+            ) { values ->
+                @Suppress("UNCHECKED_CAST")
+                val playlists = values[0] as List<PlaylistEntity>
+                @Suppress("UNCHECKED_CAST")
+                val allTracks = values[1] as List<TrackEntity>
+                val selPlId = values[2] as String?
+                val sync = values[3] as SyncStatus
+                val playback = values[4] as PlaybackSnapshot
+                val dsp = values[5] as com.ytaudio.offline.audio.DspState
+                val otaState = values[6] as OtaState
+                val importing = values[7] as Boolean
+                val toast = values[8] as String?
+                val quality = values[9] as AudioQualityPref
+
+                lastPlaylists = playlists
+                lastTracks = allTracks
+                if (!playback.lastError.isNullOrBlank() && playback.lastError != lastReportedPlaybackError) {
+                    lastReportedPlaybackError = playback.lastError
+                    toastMessage.value = "Lỗi phát nhạc: ${playback.lastError}"
+                } else if (playback.lastError == null) {
+                    lastReportedPlaybackError = null
+                }
+
+                buildStateJson(
+                    playlists, allTracks, selPlId, sync, playback, dsp, otaState, importing, toast, quality
+                )
+            }.collect { jsonStr ->
+                pushStateToWeb(jsonStr)
+            }
+        }
+    }
+
+    private fun pushStateToWeb(jsonStr: String) {
+        val js = "window.__onNativeState && window.__onNativeState(JSON.parse(${JSONObject.quote(jsonStr)}));"
+        webView.post {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun buildStateJson(
+        playlists: List<PlaylistEntity>,
+        allTracks: List<TrackEntity>,
+        selPlId: String?,
+        sync: SyncStatus,
+        playback: PlaybackSnapshot,
+        dsp: com.ytaudio.offline.audio.DspState,
+        otaState: OtaState,
+        importing: Boolean,
+        toast: String?,
+        quality: AudioQualityPref
+    ): String {
+        val activePlaylistId = selPlId?.takeIf { id -> playlists.any { it.id == id } }
+            ?: playlists.firstOrNull()?.id
+
+        val root = JSONObject()
+        root.put("activePlaylistId", activePlaylistId ?: JSONObject.NULL)
+        root.put("isImporting", importing)
+        root.put("toast", toast ?: JSONObject.NULL)
+        root.put("audioQuality", quality.name)
+        root.put("cacheBytes", repo.cacheManager.totalCacheBytes())
+
+        val plArr = JSONArray()
+        playlists.forEach { pl ->
+            val plTracks = allTracks.filter { it.playlistId == pl.id }
+            val cachedCount = plTracks.count { it.cacheState == CacheState.CACHED }
+            val failedCount = plTracks.count { it.cacheState == CacheState.FAILED }
+            val cover = plTracks.firstOrNull { !it.localThumbPath.isNullOrBlank() }?.let { thumbUrlFor(it) }
+                ?: pl.thumbnailUrl
+            plArr.put(
+                JSONObject()
+                    .put("id", pl.id)
+                    .put("title", pl.title)
+                    .put("uploader", pl.uploader)
+                    .put("sourceUrl", pl.sourceUrl)
+                    .put("thumbnail", cover ?: JSONObject.NULL)
+                    .put("trackCount", plTracks.size)
+                    .put("cachedCount", cachedCount)
+                    .put("failedCount", failedCount)
+            )
+        }
+        root.put("playlists", plArr)
+
+        val trArr = JSONArray()
+        if (activePlaylistId != null) {
+            allTracks.filter { it.playlistId == activePlaylistId }.forEach { tr ->
+                trArr.put(
+                    JSONObject()
+                        .put("id", tr.id)
+                        .put("playlistId", tr.playlistId)
+                        .put("videoId", tr.videoId)
+                        .put("title", tr.title)
+                        .put("artist", tr.artist)
+                        .put("durationSec", tr.durationSec)
+                        .put("durationText", YouTubeExtractor.formatDuration(tr.durationSec))
+                        .put("thumbnail", thumbUrlFor(tr) ?: JSONObject.NULL)
+                        .put("codec", tr.codecInfo ?: "")
+                        .put("bitrateKbps", tr.bitrateKbps)
+                        .put("fileSizeBytes", tr.fileSizeBytes)
+                        .put("cacheProgress", tr.cacheProgress)
+                        .put("cacheState", tr.cacheState.name)
+                        .put("error", tr.errorMessage ?: JSONObject.NULL)
+                )
+            }
+        }
+        root.put("tracks", trArr)
+
+        root.put(
+            "sync",
+            JSONObject()
+                .put("isRunning", sync.isRunning)
+                .put("isPaused", sync.isPaused)
+                .put("playlistId", sync.playlistId ?: JSONObject.NULL)
+                .put("completedCount", sync.completedCount)
+                .put("totalCount", sync.totalCount)
+                .put("currentTitle", sync.currentTitle)
+        )
+
+        val currentTrackEntity = playback.trackId?.let { tid -> allTracks.firstOrNull { it.id == tid } }
+        val activeThumb = currentTrackEntity?.let { thumbUrlFor(it) } ?: playback.thumbUrl
+
+        root.put(
+            "player",
+            JSONObject()
+                .put("trackId", playback.trackId ?: JSONObject.NULL)
+                .put("playlistId", playback.playlistId ?: JSONObject.NULL)
+                .put("title", playback.title)
+                .put("artist", playback.artist)
+                .put("thumbnail", activeThumb ?: JSONObject.NULL)
+                .put("codecLabel", playback.codecLabel)
+                .put("isOffline", playback.isOffline)
+                .put("isPlaying", playback.isPlaying)
+                .put("positionMs", playback.positionMs)
+                .put("durationMs", playback.durationMs)
+                .put("smartShuffle", playback.smartShuffle)
+                .put("repeatMode", playback.repeatMode)
+                .put("speed", playback.speed.toDouble())
+                .put("sleepMode", playback.sleepMode)
+                .put("sleepRemainingSec", playback.sleepRemainingSec)
+        )
+
+        val bandsArr = JSONArray()
+        dsp.bands.forEach { b ->
+            bandsArr.put(
+                JSONObject()
+                    .put("index", b.index)
+                    .put("freqHz", b.centerFreqHz)
+                    .put("levelMb", b.levelMb)
+                    .put("minMb", b.minMb)
+                    .put("maxMb", b.maxMb)
+            )
+        }
+        root.put(
+            "dsp",
+            JSONObject()
+                .put("enabled", dsp.enabled)
+                .put("presetId", dsp.presetId)
+                .put("bassStrength", dsp.bassStrength)
+                .put("loudnessGainMb", dsp.loudnessGainMb)
+                .put("bands", bandsArr)
+        )
+
+        root.put(
+            "ota",
+            JSONObject()
+                .put("manifestUrl", otaState.manifestUrl)
+                .put("activeVersion", otaState.activeVersion)
+                .put("availableVersion", otaState.availableVersion ?: JSONObject.NULL)
+                .put("availableNotes", otaState.availableNotes)
+                .put("isCustomBundleActive", otaState.isCustomBundleActive)
+                .put("isChecking", otaState.isChecking)
+                .put("lastStatus", otaState.lastStatus)
+        )
+
+        return root.toString()
+    }
+
+    private fun thumbUrlFor(track: TrackEntity): String? {
+        val local = track.localThumbPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+        if (local != null) {
+            return "https://appassets.androidplatform.net/thumbs/${local.name}"
+        }
+        return track.thumbnailUrl
+    }
+
+    @JavascriptInterface
+    fun requestState() {
+        scope.launch {
+            pushStateToWeb(
+                buildStateJson(
+                    lastPlaylists,
+                    lastTracks,
+                    selectedPlaylistId.value,
+                    OfflineSyncService.syncState.value,
+                    PlaybackService.snapshot.value,
+                    effects.state.value,
+                    ota.state.value,
+                    isImporting.value,
+                    toastMessage.value,
+                    qualityPref.value
+                )
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun clearToast() {
+        toastMessage.value = null
+    }
+
+    @JavascriptInterface
+    fun selectPlaylist(playlistId: String) {
+        selectedPlaylistId.value = playlistId
+    }
+
+    @JavascriptInterface
+    fun importLink(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (url.isBlank()) {
+            toastMessage.value = "Vui lòng dán đường link YouTube playlist hoặc bài hát."
+            return
+        }
+        onRequestNotificationPermission()
+        scope.launch {
+            isImporting.value = true
+            toastMessage.value = "Đang đọc danh sách phát từ YouTube..."
+            runCatching {
+                repo.importYouTubeLink(url)
+            }.onSuccess { playlist ->
+                selectedPlaylistId.value = playlist.id
+                OfflineSyncService.startSync(app, playlist.id)
+                toastMessage.value = "Đã thêm \"${playlist.title}\" (${playlist.trackCount} bài) và bắt đầu lưu offline."
+            }.onFailure { err ->
+                toastMessage.value = "Lỗi: ${err.message ?: "Không đọc được link"}"
+            }
+            isImporting.value = false
+        }
+    }
+
+    @JavascriptInterface
+    fun syncPlaylist(playlistId: String) {
+        onRequestNotificationPermission()
+        OfflineSyncService.startSync(app, playlistId)
+        toastMessage.value = "Đang đồng bộ các bài chưa cache..."
+    }
+
+    @JavascriptInterface
+    fun pauseSync() {
+        OfflineSyncService.pauseSync(app)
+        toastMessage.value = "Đã tạm dừng đồng bộ offline."
+    }
+
+    @JavascriptInterface
+    fun resumeSync(playlistId: String?) {
+        onRequestNotificationPermission()
+        OfflineSyncService.startSync(app, playlistId?.takeIf { it.isNotBlank() })
+        toastMessage.value = "Đang tiếp tục đồng bộ offline..."
+    }
+
+    @JavascriptInterface
+    fun deletePlaylist(playlistId: String) {
+        scope.launch {
+            repo.deletePlaylistAndCache(playlistId)
+            toastMessage.value = "Đã xóa playlist và giải phóng bộ nhớ."
+        }
+    }
+
+    @JavascriptInterface
+    fun recacheTrack(trackId: String) {
+        onRequestNotificationPermission()
+        scope.launch {
+            val track = repo.prepareTrackForRecache(trackId)
+            if (track != null) {
+                OfflineSyncService.startSync(app, track.playlistId)
+                toastMessage.value = "Đang tải lại: ${track.title}"
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun removeTrackCache(trackId: String) {
+        scope.launch {
+            repo.removeSingleTrackCache(trackId)
+            toastMessage.value = "Đã xóa bản cache của bài hát khỏi bộ nhớ."
+        }
+    }
+
+    @JavascriptInterface
+    fun playTrack(trackId: String, playlistId: String) {
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            playTrackInternal(trackId, playlistId)
+        }
+    }
+
+    private suspend fun playTrackInternal(trackId: String, playlistId: String) {
+        val ctrl = ensureController()
+        if (ctrl == null) {
+            toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+            return
+        }
+        val playlistTracks = repo.getTracksForPlaylist(playlistId)
+        val target = playlistTracks.firstOrNull { it.id == trackId } ?: return
+        val cachedTracks = playlistTracks.filter { isPlayableLocalTrack(it) }
+
+        if (isPlayableLocalTrack(target)) {
+            val queue = cachedTracks.ifEmpty { listOf(target) }
+            val startIdx = queue.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+            ctrl.setMediaItems(queue.map { buildLocalMediaItem(it) }, startIdx, 0L)
+            ctrl.prepare()
+            ctrl.play()
+            if (ctrl.shuffleModeEnabled) {
+                PlaybackService.activeInstance?.applySmartShuffle(true)
+            }
+        } else {
+            toastMessage.value = "Đang phát trực tiếp \"${target.title}\" trong lúc lưu offline..."
+            runCatching {
+                YouTubeExtractor.fetchBestAudioStream(target.sourceUrl, qualityPref.value)
+            }.onSuccess { stream ->
+                val liveItem = buildStreamMediaItem(target, stream.streamUrl, "${stream.codecInfo} ${stream.bitrateKbps}k")
+                val rest = cachedTracks.map { buildLocalMediaItem(it) }
+                ctrl.setMediaItems(listOf(liveItem) + rest, 0, 0L)
+                ctrl.prepare()
+                ctrl.play()
+            }.onFailure { err ->
+                toastMessage.value = "Không thể phát bài này (${err.message ?: "kiểm tra mạng"})."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun playAll(playlistId: String, useSmartShuffle: Boolean) {
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val tracks = repo.getTracksForPlaylist(playlistId)
+            val cached = tracks.filter { isPlayableLocalTrack(it) }
+            if (cached.isEmpty()) {
+                val first = tracks.firstOrNull() ?: return@launch
+                playTrackInternal(first.id, playlistId)
+                return@launch
+            }
+            val startIdx = if (useSmartShuffle) {
+                val order = SmartShuffleEngine.buildSmartShuffleOrder(
+                    cached.map { SmartTrackRef(it.id, it.artist) },
+                    0
+                )
+                order.firstOrNull() ?: 0
+            } else 0
+
+            ctrl.setMediaItems(cached.map { buildLocalMediaItem(it) }, startIdx, 0L)
+            ctrl.prepare()
+            ctrl.play()
+            PlaybackService.activeInstance?.applySmartShuffle(useSmartShuffle)
+        }
+    }
+
+    @JavascriptInterface
+    fun playNextInQueue(trackId: String) {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            val tr = repo.getTrackById(trackId) ?: return@launch
+            if (!isPlayableLocalTrack(tr)) {
+                toastMessage.value = "Bài này cần cache xong để phát tiếp theo offline."
+                return@launch
+            }
+            val insertPos = (ctrl.currentMediaItemIndex + 1).coerceAtMost(ctrl.mediaItemCount)
+            ctrl.addMediaItem(insertPos, buildLocalMediaItem(tr))
+            toastMessage.value = "Đã thêm \"${tr.title}\" vào phát tiếp theo."
+        }
+    }
+
+    @JavascriptInterface
+    fun togglePlayPause() {
+        scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            if (ctrl.isPlaying) {
+                ctrl.pause()
+                return@launch
+            }
+            if (ctrl.mediaItemCount == 0) {
+                val plId = selectedPlaylistId.value ?: lastPlaylists.firstOrNull()?.id
+                val firstTrack = plId?.let { id -> lastTracks.firstOrNull { it.playlistId == id } }
+                if (plId != null && firstTrack != null) {
+                    playTrackInternal(firstTrack.id, plId)
+                } else {
+                    toastMessage.value = "Chưa có bài hát nào để phát."
+                }
+                return@launch
+            }
+            if (ctrl.playbackState == Player.STATE_ENDED) {
+                ctrl.seekToDefaultPosition()
+            } else if (ctrl.playbackState == Player.STATE_IDLE) {
+                ctrl.prepare()
+            }
+            ctrl.play()
+        }
+    }
+
+    @JavascriptInterface
+    fun skipNext() {
+        scope.launch {
+            ensureController()?.seekToNextMediaItem()
+        }
+    }
+
+    @JavascriptInterface
+    fun skipPrevious() {
+        scope.launch {
+            ensureController()?.seekToPreviousMediaItem()
+        }
+    }
+
+    @JavascriptInterface
+    fun seekTo(positionMs: Long) {
+        scope.launch {
+            ensureController()?.seekTo(positionMs.coerceAtLeast(0L))
+        }
+    }
+
+    @JavascriptInterface
+    fun toggleSmartShuffle() {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            val next = !ctrl.shuffleModeEnabled
+            PlaybackService.activeInstance?.applySmartShuffle(next)
+                ?: run { ctrl.shuffleModeEnabled = next }
+        }
+    }
+
+    private fun isPlayableLocalTrack(track: TrackEntity): Boolean {
+        if (track.cacheState != CacheState.CACHED || track.localAudioPath.isNullOrBlank()) return false
+        val f = File(track.localAudioPath)
+        return f.isFile && f.length() >= 1024L
+    }
+
+    @JavascriptInterface
+    fun cycleRepeatMode() {
+        scope.launch {
+            PlaybackService.activeInstance?.cycleRepeatMode()
+        }
+    }
+
+    @JavascriptInterface
+    fun setPlaybackSpeed(speed: Float) {
+        scope.launch {
+            PlaybackService.activeInstance?.setPlaybackSpeed(speed)
+        }
+    }
+
+    @JavascriptInterface
+    fun setSleepTimer(mode: String) {
+        scope.launch {
+            PlaybackService.activeInstance?.setSleepTimer(mode)
+            toastMessage.value = when (mode) {
+                "OFF" -> "Đã tắt hẹn giờ ngủ."
+                "END_OF_TRACK" -> "Sẽ dừng khi hết bài hiện tại."
+                else -> "Đã đặt hẹn giờ tắt nhạc: ${mode.removeSuffix("M")} phút."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun setDspEnabled(enabled: Boolean) {
+        scope.launch {
+            effects.setEnabled(enabled)
+        }
+    }
+
+    @JavascriptInterface
+    fun applyEqPreset(presetId: String) {
+        scope.launch {
+            effects.applyPreset(presetId)
+        }
+    }
+
+    @JavascriptInterface
+    fun setEqBand(index: Int, levelMb: Int) {
+        scope.launch {
+            effects.setBandLevel(index, levelMb)
+        }
+    }
+
+    @JavascriptInterface
+    fun setBassBoost(strength: Int) {
+        scope.launch {
+            effects.setBassBoost(strength)
+        }
+    }
+
+    @JavascriptInterface
+    fun setLoudnessGain(gainMb: Int) {
+        scope.launch {
+            effects.setLoudnessGain(gainMb)
+        }
+    }
+
+    @JavascriptInterface
+    fun setAudioQuality(prefName: String) {
+        scope.launch {
+            val parsed = runCatching { AudioQualityPref.valueOf(prefName) }.getOrDefault(AudioQualityPref.BEST_ORIGINAL)
+            repo.setQualityPref(parsed)
+            qualityPref.value = parsed
+            toastMessage.value = if (parsed == AudioQualityPref.BEST_ORIGINAL) {
+                "Chất lượng cache: Gốc tối đa (Pure Original)."
+            } else {
+                "Chất lượng cache: Tiết kiệm dung lượng."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun setOtaUrl(url: String) {
+        scope.launch {
+            ota.setManifestUrl(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun checkAndApplyOta() {
+        scope.launch {
+            val result = ota.checkAndApplyUpdate()
+            result.onSuccess { updated ->
+                if (updated) {
+                    toastMessage.value = "Đang nạp giao diện mới..."
+                    onReloadWebUi()
+                } else {
+                    toastMessage.value = ota.state.value.lastStatus
+                }
+            }.onFailure {
+                toastMessage.value = ota.state.value.lastStatus
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun resetUiToBundled() {
+        ota.resetToBundled()
+        onReloadWebUi()
+    }
+
+    private fun buildLocalMediaItem(track: TrackEntity): MediaItem {
+        val fileUri = Uri.fromFile(File(track.localAudioPath!!))
+        val artworkUri = track.localThumbPath?.let { File(it) }?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+            ?: track.thumbnailUrl?.let { Uri.parse(it) }
+        val codecLabel = if (track.bitrateKbps > 0 && !track.codecInfo.isNullOrBlank()) {
+            "${track.codecInfo.uppercase()} · ${track.bitrateKbps} KBPS"
+        } else {
+            track.codecInfo?.uppercase() ?: "OFFLINE"
+        }
+        val extras = Bundle().apply {
+            putBoolean("is_offline", true)
+            putString("playlist_id", track.playlistId)
+            putString("thumb_url", thumbUrlFor(track))
+            putString("codec_label", codecLabel)
+        }
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(fileUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setArtworkUri(artworkUri)
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun buildStreamMediaItem(track: TrackEntity, streamUrl: String, codecLabel: String): MediaItem {
+        val artworkUri = track.thumbnailUrl?.let { Uri.parse(it) }
+        val extras = Bundle().apply {
+            putBoolean("is_offline", false)
+            putString("playlist_id", track.playlistId)
+            putString("thumb_url", thumbUrlFor(track))
+            putString("codec_label", codecLabel.uppercase())
+        }
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.parse(streamUrl))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setArtworkUri(artworkUri)
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    fun release() {
+        scope.cancel()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+    }
+}

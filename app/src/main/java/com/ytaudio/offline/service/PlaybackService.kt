@@ -1,0 +1,369 @@
+package com.ytaudio.offline.service
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.ytaudio.offline.App
+import com.ytaudio.offline.audio.SmartShuffleEngine
+import com.ytaudio.offline.audio.SmartTrackRef
+import com.ytaudio.offline.data.network.OkHttpDownloader
+import com.ytaudio.offline.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class PlaybackSnapshot(
+    val trackId: String? = null,
+    val playlistId: String? = null,
+    val title: String = "Chưa phát bài nào",
+    val artist: String = "Chọn hoặc dán link playlist YouTube",
+    val thumbUrl: String? = null,
+    val codecLabel: String = "",
+    val isOffline: Boolean = false,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val smartShuffle: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_ALL,
+    val speed: Float = 1.0f,
+    val sleepMode: String = "OFF",
+    val sleepRemainingSec: Long = 0L,
+    val lastError: String? = null
+)
+
+class PlaybackService : MediaSessionService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var mediaSession: MediaSession? = null
+    private var player: ExoPlayer? = null
+    private var sleepTimerJob: Job? = null
+    private var sleepEndOfTrack: Boolean = false
+    private var tickerJob: Job? = null
+    private var baseHeadroomVolume: Float = 1.0f
+
+    private val prefs by lazy {
+        getSharedPreferences("yt_playback_prefs", Context.MODE_PRIVATE)
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        // 32-bit float PCM pipeline avoids 16-bit quantization/clipping distortion
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+
+        val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.75f, 2.0f)
+        val savedRepeat = prefs.getInt("repeat_mode", Player.REPEAT_MODE_ALL)
+        val savedShuffle = prefs.getBoolean("smart_shuffle", false)
+
+        exo.setPlaybackSpeed(savedSpeed)
+        exo.repeatMode = savedRepeat
+        exo.shuffleModeEnabled = savedShuffle
+
+        val effects = (application as App).audioEffects
+        effects.onRecommendedVolumeScaleChanged = { scale ->
+            baseHeadroomVolume = scale
+            serviceScope.launch {
+                if (sleepTimerJob == null) {
+                    player?.volume = baseHeadroomVolume
+                }
+            }
+        }
+        baseHeadroomVolume = effects.computeHeadroomScale(effects.state.value)
+        exo.volume = baseHeadroomVolume
+
+        if (exo.audioSessionId > 0) {
+            effects.attachToSession(exo.audioSessionId)
+        }
+
+        exo.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                effects.attachToSession(audioSessionId)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && _snapshot.value.lastError != null) {
+                    _snapshot.value = _snapshot.value.copy(lastError = null)
+                }
+                emitSnapshot()
+                if (!isPlaying) saveLastPosition()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (sleepEndOfTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    sleepEndOfTrack = false
+                    exo.pause()
+                    _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
+                }
+                if (_snapshot.value.lastError != null) {
+                    _snapshot.value = _snapshot.value.copy(lastError = null)
+                }
+                emitSnapshot()
+                saveLastPosition()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && _snapshot.value.lastError != null) {
+                    _snapshot.value = _snapshot.value.copy(lastError = null)
+                }
+                if (sleepEndOfTrack && playbackState == Player.STATE_ENDED) {
+                    sleepEndOfTrack = false
+                    _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
+                }
+                emitSnapshot()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val detail = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: error.localizedMessage
+                    ?: error.errorCodeName
+                _snapshot.value = _snapshot.value.copy(
+                    isPlaying = false,
+                    lastError = "${error.errorCodeName}: $detail"
+                )
+                emitSnapshot()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                emitSnapshot()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                emitSnapshot()
+            }
+        })
+
+        player = exo
+
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        mediaSession = MediaSession.Builder(this, exo)
+            .setSessionActivity(openAppIntent)
+            .build()
+
+        tickerJob = serviceScope.launch {
+            var ticks = 0
+            while (true) {
+                if (exo.isPlaying || exo.playbackState == Player.STATE_READY) {
+                    emitSnapshot()
+                    ticks++
+                    if (ticks % 10 == 0 && exo.isPlaying) {
+                        saveLastPosition()
+                    }
+                }
+                delay(450L)
+            }
+        }
+
+        emitSnapshot()
+    }
+
+    @OptIn(UnstableApi::class)
+    fun applySmartShuffle(enabled: Boolean) {
+        val exo = player ?: return
+        prefs.edit().putBoolean("smart_shuffle", enabled).apply()
+        exo.shuffleModeEnabled = enabled
+        if (enabled && exo.mediaItemCount > 1) {
+            val refs = (0 until exo.mediaItemCount).map { idx ->
+                val item = exo.getMediaItemAt(idx)
+                SmartTrackRef(
+                    id = item.mediaId,
+                    artist = item.mediaMetadata.artist?.toString().orEmpty()
+                )
+            }
+            val order = SmartShuffleEngine.buildSmartShuffleOrder(refs, exo.currentMediaItemIndex)
+            exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, System.currentTimeMillis()))
+        }
+        emitSnapshot()
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.75f, 2.0f)
+        prefs.edit().putFloat("playback_speed", clamped).apply()
+        player?.setPlaybackSpeed(clamped)
+        emitSnapshot()
+    }
+
+    fun cycleRepeatMode() {
+        val exo = player ?: return
+        val next = when (exo.repeatMode) {
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
+            else -> Player.REPEAT_MODE_ALL
+        }
+        exo.repeatMode = next
+        prefs.edit().putInt("repeat_mode", next).apply()
+        emitSnapshot()
+    }
+
+    fun setSleepTimer(mode: String) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepEndOfTrack = false
+        player?.volume = baseHeadroomVolume
+
+        when (mode) {
+            "END_OF_TRACK" -> {
+                sleepEndOfTrack = true
+                _snapshot.value = _snapshot.value.copy(sleepMode = "END_OF_TRACK", sleepRemainingSec = 0L)
+            }
+            "15M", "30M", "60M" -> {
+                val mins = mode.removeSuffix("M").toLongOrNull() ?: 15L
+                var remaining = mins * 60L
+                _snapshot.value = _snapshot.value.copy(sleepMode = mode, sleepRemainingSec = remaining)
+                sleepTimerJob = serviceScope.launch {
+                    while (remaining > 0L) {
+                        delay(1000L)
+                        remaining--
+                        if (remaining <= 2L) {
+                            player?.volume = baseHeadroomVolume * (remaining.toFloat() / 3f).coerceIn(0.1f, 1.0f)
+                        }
+                        _snapshot.value = _snapshot.value.copy(sleepRemainingSec = remaining)
+                    }
+                    player?.pause()
+                    player?.volume = baseHeadroomVolume
+                    _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
+                }
+            }
+            else -> {
+                _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
+            }
+        }
+    }
+
+    private fun saveLastPosition() {
+        val exo = player ?: return
+        val item = exo.currentMediaItem ?: return
+        val extras = item.mediaMetadata.extras
+        val playlistId = extras?.getString("playlist_id")
+        prefs.edit()
+            .putString("last_track_id", item.mediaId)
+            .putString("last_playlist_id", playlistId)
+            .putLong("last_position_ms", exo.currentPosition.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun emitSnapshot() {
+        val exo = player ?: return
+        val item = exo.currentMediaItem
+        val extras = item?.mediaMetadata?.extras
+        val cur = _snapshot.value
+        _snapshot.value = cur.copy(
+            trackId = item?.mediaId,
+            playlistId = extras?.getString("playlist_id"),
+            title = item?.mediaMetadata?.title?.toString() ?: cur.title,
+            artist = item?.mediaMetadata?.artist?.toString() ?: cur.artist,
+            thumbUrl = extras?.getString("thumb_url"),
+            codecLabel = extras?.getString("codec_label").orEmpty(),
+            isOffline = extras?.getBoolean("is_offline", false) ?: false,
+            isPlaying = exo.isPlaying,
+            positionMs = exo.currentPosition.coerceAtLeast(0L),
+            durationMs = exo.duration.coerceAtLeast(0L),
+            smartShuffle = exo.shuffleModeEnabled,
+            repeatMode = exo.repeatMode,
+            speed = exo.playbackParameters.speed
+        )
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        return mediaSession
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val exo = player
+        if (exo == null || !exo.playWhenReady || exo.mediaItemCount == 0 ||
+            exo.playbackState == Player.STATE_ENDED
+        ) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        saveLastPosition()
+        tickerJob?.cancel()
+        sleepTimerJob?.cancel()
+        serviceScope.cancel()
+        val effects = (application as? App)?.audioEffects
+        if (effects != null) {
+            effects.onRecommendedVolumeScaleChanged = null
+            effects.release()
+        }
+        mediaSession?.run {
+            player.release()
+            release()
+            mediaSession = null
+        }
+        player = null
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var activeInstance: PlaybackService? = null
+            private set
+
+        private val _snapshot = MutableStateFlow(PlaybackSnapshot())
+        val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+    }
+}

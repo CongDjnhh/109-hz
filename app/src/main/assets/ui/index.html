@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>109 Hz</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="logo-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+            <rect x="3" y="9" width="2.5" height="6" rx="1.25"/>
+            <rect x="7.5" y="5" width="2.5" height="14" rx="1.25"/>
+            <rect x="12" y="2.5" width="2.5" height="19" rx="1.25"/>
+            <rect x="16.5" y="6.5" width="2.5" height="11" rx="1.25"/>
+            <rect x="21" y="9.5" width="2.5" height="5" rx="1.25"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="app-title">109 Hz</h1>
+          <p class="app-subtitle">Pure Offline Audio</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <span class="pill-badge" id="ui-version-badge">2.1.1</span>
+      </div>
+    </header>
+
+    <!-- 1-Tap OTA Update Available Banner -->
+    <div class="ota-banner" id="ota-banner" hidden>
+      <div class="ota-banner-text">
+        <strong id="ota-banner-title">Có bản cập nhật mới</strong>
+        <span id="ota-banner-notes">Chạm để cập nhật không cần cài lại APK</span>
+      </div>
+      <button type="button" class="pill-btn pill-btn-gold" id="btn-ota-banner-apply">Cập nhật ngay</button>
+    </div>
+
+    <!-- Main Scrollable Tab Views -->
+    <main class="views-container">
+      <!-- TAB 1: LIBRARY -->
+      <section class="tab-view is-active" id="view-library" aria-label="Thư viện">
+        <div class="section-head">
+          <h2>Thư viện ngoại tuyến</h2>
+          <span class="muted-meta" id="library-storage-meta">0 MB</span>
+        </div>
+        <div class="playlist-rail" id="playlist-rail"></div>
+
+        <!-- Live Sync Status Banner -->
+        <div class="sync-banner" id="sync-banner" hidden>
+          <div class="sync-banner-top">
+            <div class="sync-info">
+              <strong id="sync-title">Đang đồng bộ offline...</strong>
+              <span id="sync-sub">0/0 bài</span>
+            </div>
+            <div class="sync-actions">
+              <button type="button" class="pill-btn" id="btn-sync-toggle">Tạm dừng</button>
+              <button type="button" class="pill-btn pill-btn-gold" id="btn-sync-retry" hidden>Thử lại</button>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="sync-progress-fill" style="width:0%"></div>
+          </div>
+        </div>
+
+        <!-- Search + Quick Play Row -->
+        <div class="library-toolbar" id="library-toolbar" hidden>
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+            </svg>
+            <input type="search" id="track-search" placeholder="Tìm bài hát hoặc nghệ sĩ..." autocomplete="off" />
+          </div>
+          <div class="play-row">
+            <button type="button" class="btn-gold" id="btn-play-all">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M7 5v14l11-7z"/></svg>
+              <span>Phát tất cả</span>
+            </button>
+            <button type="button" class="btn-surface" id="btn-play-smart">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>
+              </svg>
+              <span>Smart Shuffle</span>
+            </button>
+            <button type="button" class="icon-circle-btn danger" id="btn-delete-playlist" title="Xóa playlist & giải phóng bộ nhớ" aria-label="Xóa playlist">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Track List -->
+        <div class="track-list" id="track-list"></div>
+      </section>
+
+      <!-- TAB 2: ADD LINK -->
+      <section class="tab-view" id="view-add" aria-label="Thêm nhạc">
+        <div class="studio-card">
+          <p class="kicker">NHẬP NHẠC TRỰC TIẾP</p>
+          <h2 class="card-heading">Dán link YouTube Playlist hoặc bài hát</h2>
+          <p class="card-desc">
+            Lưu đệm luồng âm thanh gốc độ phân giải cao trong kho ẩn của <strong>109 Hz</strong> (kèm ảnh bìa HD), nghe offline 100% không tạo file rời trong máy.
+          </p>
+
+          <div class="input-group">
+            <input
+              type="url"
+              id="url-input"
+              class="text-input"
+              placeholder="https://youtube.com/playlist?list=..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" class="btn-surface btn-paste" id="btn-paste-url">Dán</button>
+          </div>
+
+          <div class="quality-box">
+            <span class="quality-label">Chất lượng lưu offline:</span>
+            <div class="seg-group" role="tablist" aria-label="Chất lượng lưu offline">
+              <button type="button" class="seg-item is-active" data-quality="BEST_ORIGINAL">Gốc tối đa (Best)</button>
+              <button type="button" class="seg-item" data-quality="DATA_SAVER">Tiết kiệm (~64k)</button>
+            </div>
+          </div>
+
+          <button type="button" class="btn-gold btn-full" id="btn-import-link">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>
+            </svg>
+            <span>Lưu &amp; Nghe Offline</span>
+          </button>
+        </div>
+
+        <div class="studio-card">
+          <p class="kicker">CHIA SẺ NHANH TỪ YOUTUBE</p>
+          <p class="card-desc">
+            Trong ứng dụng YouTube, bấm <strong>Chia sẻ (Share)</strong> bài hát hoặc playlist → chọn <strong>109 Hz</strong> để tự động lưu nghe offline ngay lập tức.
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 3: SETTINGS -->
+      <section class="tab-view" id="view-settings" aria-label="Cài đặt">
+        <!-- Audio DSP Studio -->
+        <div class="studio-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">32-BIT FLOAT · PURE AUDIO ENGINE</p>
+              <h2 class="card-heading">Bộ chỉnh âm Studio DSP</h2>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="dsp-enabled" />
+              <span class="slider-switch"></span>
+            </label>
+          </div>
+          <p class="card-desc" id="dsp-mode-note">
+            Đang ở chế độ <strong>Pure Direct</strong> (tắt hiệu ứng để giữ âm thanh trong, trung thực, không rè). Bật nếu muốn chỉnh Equalizer có Soft Limiter chống méo tiếng.
+          </p>
+
+          <div id="dsp-controls-wrap">
+            <div class="preset-rail" id="eq-presets"></div>
+            <div class="eq-bands" id="eq-bands"></div>
+
+            <div class="range-row">
+              <div class="range-head">
+                <span>Bass Boost</span>
+                <strong id="bass-val">0%</strong>
+              </div>
+              <input type="range" id="bass-slider" min="0" max="800" step="25" value="0" />
+            </div>
+
+            <div class="range-row">
+              <div class="range-head">
+                <span>Loudness (An toàn chống rè)</span>
+                <strong id="loudness-val">+0.0 dB</strong>
+              </div>
+              <input type="range" id="loudness-slider" min="0" max="600" step="50" value="0" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Simplified 1-Tap OTA Update -->
+        <div class="studio-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
+              <h2 class="card-heading">Phiên bản giao diện</h2>
+            </div>
+            <span class="pill-badge" id="settings-version-pill">2.1.1</span>
+          </div>
+          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.1.1</p>
+
+          <div class="ota-btn-row">
+            <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
+            <button type="button" class="btn-surface" id="btn-ota-reset" hidden>Khôi phục gốc</button>
+          </div>
+
+          <details class="ota-advanced">
+            <summary>Thiết lập nguồn cập nhật Cloud (GitHub Pages)</summary>
+            <div class="ota-adv-body">
+              <p class="card-desc">Đã cấu hình sẵn link mặc định, hoặc dán đường dẫn GitHub Pages của bạn 1 lần duy nhất tại đây. Từ sau đó <strong>109 Hz</strong> tự động cập nhật trực tiếp trên điện thoại.</p>
+              <input
+                type="url"
+                id="ota-url-input"
+                class="text-input"
+                placeholder="https://congdjnhh.github.io/109-hz/"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="button" class="btn-surface btn-full" id="btn-ota-save-url">Lưu nguồn &amp; Kiểm tra ngay</button>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Mini-Player -->
+    <div class="mini-player" id="mini-player" hidden>
+      <div class="mini-progress-line" id="mini-progress-line" style="width:0%"></div>
+      <div class="mini-tap-area" id="mini-tap-area">
+        <div class="mini-art-wrap">
+          <img id="mini-thumb" alt="" hidden />
+          <div class="art-fallback" id="mini-art-fallback">♪</div>
+        </div>
+        <div class="mini-meta">
+          <strong id="mini-title">Chưa phát bài nào</strong>
+          <span id="mini-sub">Sẵn sàng offline</span>
+        </div>
+      </div>
+      <div class="mini-controls">
+        <button type="button" class="icon-circle-btn mini-play-btn" id="mini-play-btn" aria-label="Phát hoặc tạm dừng">
+          <svg id="mini-ic-play" viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="mini-ic-pause" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+        </button>
+        <button type="button" class="icon-circle-btn" id="mini-next-btn" aria-label="Bài tiếp theo">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M5 5v14l10-7z"/><rect x="16" y="5" width="2.5" height="14" rx="1"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Điều hướng chính">
+      <button type="button" class="nav-btn is-active" data-tab="library">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+        </svg>
+        <span>Thư viện</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="add">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
+        </svg>
+        <span>Thêm nhạc</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+          <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+          <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+          <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+        </svg>
+        <span>Cài đặt</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Full-Screen Now Playing Sheet -->
+  <div class="now-playing-sheet" id="now-playing-sheet" aria-hidden="true">
+    <div class="np-bg-glow" id="np-bg-glow"></div>
+    <div class="np-inner">
+      <div class="np-topbar">
+        <button type="button" class="icon-circle-btn" id="btn-close-np" aria-label="Thu gọn">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+        <div class="np-status-pill" id="np-codec-pill">109 HZ · PURE AUDIO</div>
+        <button type="button" class="icon-circle-btn" id="btn-np-eq" aria-label="Mở Equalizer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="np-artwork-stage">
+        <div class="np-artwork-card">
+          <img id="np-thumb" alt="" hidden />
+          <div class="np-art-fallback" id="np-art-fallback">109</div>
+        </div>
+      </div>
+
+      <div class="np-meta">
+        <h2 id="np-title">Chưa phát bài nào</h2>
+        <p id="np-artist">109 Hz Offline</p>
+      </div>
+
+      <div class="np-scrubber">
+        <input type="range" id="np-seek" min="0" max="1000" value="0" />
+        <div class="np-times">
+          <span id="np-time-cur">0:00</span>
+          <span id="np-time-dur">0:00</span>
+        </div>
+      </div>
+
+      <div class="np-transport">
+        <button type="button" class="np-sec-btn" id="np-shuffle-btn" aria-label="Smart Shuffle">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+            <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>
+          </svg>
+        </button>
+        <button type="button" class="np-skip-btn" id="np-prev-btn" aria-label="Bài trước">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><rect x="5" y="5" width="2.8" height="14" rx="1"/><path d="M19 5v14L9 12z"/></svg>
+        </button>
+        <button type="button" class="np-play-btn" id="np-play-btn" aria-label="Phát hoặc tạm dừng">
+          <svg id="np-ic-play" viewBox="0 0 24 24" width="32" height="32" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="np-ic-pause" viewBox="0 0 24 24" width="32" height="32" fill="currentColor" hidden><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>
+        </button>
+        <button type="button" class="np-skip-btn" id="np-next-btn" aria-label="Bài tiếp theo">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M5 5v14l10-7z"/><rect x="16.2" y="5" width="2.8" height="14" rx="1"/></svg>
+        </button>
+        <button type="button" class="np-sec-btn" id="np-repeat-btn" aria-label="Chế độ lặp">
+          <svg id="np-ic-repeat" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+            <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+          </svg>
+          <span class="repeat-one-dot" id="np-repeat-one" hidden>1</span>
+        </button>
+      </div>
+
+      <div class="np-utility-bar">
+        <button type="button" class="np-chip-btn" id="btn-sleep-timer">Hẹn giờ: Tắt</button>
+        <button type="button" class="np-chip-btn" id="btn-speed-cycle">Tốc độ: 1.0x</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Sheet Modal -->
+  <div class="sheet-backdrop" id="modal-backdrop" hidden>
+    <div class="bottom-modal" id="bottom-modal">
+      <div class="modal-handle"></div>
+      <h3 class="modal-title" id="modal-title">Tùy chọn</h3>
+      <div class="modal-body" id="modal-body"></div>
+      <button type="button" class="btn-surface btn-full" id="btn-modal-close">Đóng</button>
+    </div>
+  </div>
+
+  <div class="toast-pill" id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

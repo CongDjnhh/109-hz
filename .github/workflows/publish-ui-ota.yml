@@ -1,0 +1,62 @@
+name: Publish 109 Hz UI OTA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/src/main/assets/ui/**"
+      - ".github/workflows/publish-ui-ota.yml"
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Ghi chú bản cập nhật giao diện"
+        required: false
+        default: "Cập nhật giao diện 109 Hz"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package ui-bundle.zip & manifest.json
+        run: |
+          mkdir -p dist_ota
+          python3 - << 'EOF'
+          import hashlib, json, os, time, zipfile
+          from pathlib import Path
+
+          ui_dir = Path("app/src/main/assets/ui")
+          zip_path = Path("dist_ota/ui-bundle.zip")
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for f in sorted(ui_dir.rglob("*")):
+                  if f.is_file():
+                      zf.write(f, arcname=f.relative_to(ui_dir).as_posix())
+          sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+          base_ver = "2.1.1"
+          version = base_ver if run_num == 1 else f"{base_ver}-ota.{run_num}"
+          notes = os.environ.get("OTA_NOTES", "Cập nhật giao diện 109 Hz")
+          Path("dist_ota/manifest.json").write_text(
+              json.dumps({"version": version, "bundleUrl": "ui-bundle.zip", "sha256": sha, "notes": notes}, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+          Path("dist_ota/index.html").write_text(
+              f"""<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>109 Hz OTA</title></head><body style="background:#0a0a0c;color:#f3f3f5;font-family:sans-serif;padding:24px;max-width:520px;margin:auto"><h1 style="color:#dfb785">109 Hz · Web UI OTA</h1><p>Phiên bản hiện tại: <strong>{version}</strong></p><p>Ghi chú: {notes}</p><p><a href="manifest.json" style="color:#8fa9c4">manifest.json</a></p></body></html>""",
+              encoding="utf-8"
+          )
+          EOF
+        env:
+          OTA_NOTES: ${{ github.event.inputs.notes || 'Cập nhật giao diện 109 Hz' }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist_ota
+      - id: deployment
+        uses: actions/deploy-pages@v4

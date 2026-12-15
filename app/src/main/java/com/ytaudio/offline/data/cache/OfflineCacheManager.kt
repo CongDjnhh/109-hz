@@ -1,0 +1,172 @@
+package com.ytaudio.offline.data.cache
+
+import android.content.Context
+import com.ytaudio.offline.data.network.OkHttpDownloader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+
+class OfflineCacheManager(context: Context) {
+
+    private val audioDir = File(context.filesDir, "offline_audio").apply {
+        mkdirs()
+        File(this, ".nomedia").apply { if (!exists()) createNewFile() }
+    }
+
+    private val thumbDir = File(context.filesDir, "offline_thumbs").apply {
+        mkdirs()
+        File(this, ".nomedia").apply { if (!exists()) createNewFile() }
+    }
+
+    suspend fun downloadAudioToPrivateCache(
+        videoId: String,
+        streamUrl: String,
+        extension: String,
+        onProgress: suspend (Int) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val safeId = sanitizeId(videoId)
+        val safeExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "m4a" }
+        val finalFile = File(audioDir, "$safeId.$safeExt")
+        if (finalFile.exists() && finalFile.length() > 0L) {
+            onProgress(100)
+            return@withContext finalFile
+        }
+
+        val partFile = File(audioDir, "$safeId.$safeExt.part")
+        if (partFile.exists()) partFile.delete()
+
+        val client = OkHttpDownloader.instance.client
+        val chunkSize = 512L * 1024L
+        var offset = 0L
+        var totalBytes = -1L
+        var lastPct = -1
+
+        var shouldContinue = true
+        FileOutputStream(partFile).use { output ->
+            val buffer = ByteArray(32 * 1024)
+            while (shouldContinue && (totalBytes < 0L || offset < totalBytes)) {
+                val rangeEnd = if (totalBytes > 0L) {
+                    minOf(offset + chunkSize - 1L, totalBytes - 1L)
+                } else {
+                    offset + chunkSize - 1L
+                }
+                val request = Request.Builder()
+                    .url(streamUrl)
+                    .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                    .header("Range", "bytes=$offset-$rangeEnd")
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful && response.code != 206) {
+                        error("HTTP ${response.code} khi tải luồng âm thanh")
+                    }
+                    val body = response.body ?: error("Phản hồi luồng âm thanh trống")
+
+                    if (response.code == 206) {
+                        val contentRange = response.header("Content-Range")
+                        val parsedTotal = contentRange?.substringAfter('/')?.toLongOrNull()
+                        if (parsedTotal != null && parsedTotal > 0L) {
+                            totalBytes = parsedTotal
+                        }
+                    } else if (totalBytes < 0L) {
+                        totalBytes = body.contentLength()
+                    }
+
+                    var chunkCopied = 0L
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            offset += read
+                            chunkCopied += read
+                            if (totalBytes > 0L) {
+                                val pct = ((offset * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                    }
+
+                    if (response.code != 206 || chunkCopied == 0L) {
+                        shouldContinue = false
+                    }
+                }
+            }
+            output.flush()
+        }
+
+        if (totalBytes > 0L && offset < totalBytes) {
+            partFile.delete()
+            error("Tải thiếu dữ liệu âm thanh ($offset/$totalBytes bytes)")
+        }
+        if (!partFile.exists() || partFile.length() < 1024L) {
+            partFile.delete()
+            error("Dữ liệu âm thanh tải về không hợp lệ")
+        }
+
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+        onProgress(100)
+        finalFile
+    }
+
+    suspend fun downloadThumbToPrivateCache(videoId: String, thumbUrl: String?): File? =
+        withContext(Dispatchers.IO) {
+            if (thumbUrl.isNullOrBlank()) return@withContext null
+            val safeId = sanitizeId(videoId)
+            val target = File(thumbDir, "$safeId.jpg")
+            if (target.exists() && target.length() > 0L) return@withContext target
+
+            runCatching {
+                val candidates = buildList {
+                    // Try high-res YouTube artwork first to avoid low-res 4:3 letterboxed thumbnails
+                    if (thumbUrl.contains("i.ytimg.com/vi/")) {
+                        add("https://i.ytimg.com/vi/$safeId/maxresdefault.jpg")
+                        add("https://i.ytimg.com/vi/$safeId/sddefault.jpg")
+                    }
+                    add(thumbUrl)
+                }
+                for (candidateUrl in candidates) {
+                    val request = Request.Builder()
+                        .url(candidateUrl)
+                        .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                        .build()
+                    val saved = OkHttpDownloader.instance.client.newCall(request).execute().use { res ->
+                        if (!res.isSuccessful) return@use null
+                        val bytes = res.body?.bytes() ?: return@use null
+                        if (bytes.size < 2048) return@use null
+                        target.writeBytes(bytes)
+                        target
+                    }
+                    if (saved != null) return@runCatching saved
+                }
+                null
+            }.getOrNull()
+        }
+
+    fun deleteAudioIfUnreferenced(audioPath: String?, thumbPath: String?) {
+        audioPath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
+        thumbPath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
+    }
+
+    fun totalCacheBytes(): Long {
+        val audioBytes = audioDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val thumbBytes = thumbDir.listFiles()?.sumOf { it.length() } ?: 0L
+        return audioBytes + thumbBytes
+    }
+
+    fun clearAllCacheFiles() {
+        audioDir.listFiles()?.forEach { if (it.name != ".nomedia") it.delete() }
+        thumbDir.listFiles()?.forEach { if (it.name != ".nomedia") it.delete() }
+    }
+
+    private fun sanitizeId(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "track" }
+}
