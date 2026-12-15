@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
@@ -227,26 +228,49 @@ class NativeAudioBridge(
         val trArr = JSONArray()
         if (activePlaylistId != null) {
             allTracks.filter { it.playlistId == activePlaylistId }.forEach { tr ->
-                trArr.put(
-                    JSONObject()
-                        .put("id", tr.id)
-                        .put("playlistId", tr.playlistId)
-                        .put("videoId", tr.videoId)
-                        .put("title", tr.title)
-                        .put("artist", tr.artist)
-                        .put("durationSec", tr.durationSec)
-                        .put("durationText", YouTubeExtractor.formatDuration(tr.durationSec))
-                        .put("thumbnail", thumbUrlFor(tr) ?: JSONObject.NULL)
-                        .put("codec", tr.codecInfo ?: "")
-                        .put("bitrateKbps", tr.bitrateKbps)
-                        .put("fileSizeBytes", tr.fileSizeBytes)
-                        .put("cacheProgress", tr.cacheProgress)
-                        .put("cacheState", tr.cacheState.name)
-                        .put("error", tr.errorMessage ?: JSONObject.NULL)
-                )
+                trArr.put(trackToJson(tr))
             }
         }
         root.put("tracks", trArr)
+
+        val favArr = JSONArray()
+        allTracks.filter { it.isFavorite }.distinctBy { it.videoId }.forEach { tr ->
+            favArr.put(trackToJson(tr))
+        }
+        root.put("favorites", favArr)
+
+        val histArr = JSONArray()
+        allTracks.filter { it.lastPlayedAt > 0L }
+            .sortedByDescending { it.lastPlayedAt }
+            .distinctBy { it.videoId }
+            .take(40)
+            .forEach { tr ->
+                histArr.put(trackToJson(tr))
+            }
+        root.put("history", histArr)
+
+        val ctrl = controller?.takeIf { it.isConnected }
+        val queueArr = JSONArray()
+        val curQueueIdx = ctrl?.currentMediaItemIndex ?: -1
+        if (ctrl != null) {
+            val count = ctrl.mediaItemCount.coerceAtMost(200)
+            for (i in 0 until count) {
+                val item = ctrl.getMediaItemAt(i)
+                val extras = item.mediaMetadata.extras
+                queueArr.put(
+                    JSONObject()
+                        .put("index", i)
+                        .put("trackId", item.mediaId)
+                        .put("title", item.mediaMetadata.title?.toString().orEmpty())
+                        .put("artist", item.mediaMetadata.artist?.toString().orEmpty())
+                        .put("thumbnail", extras?.getString("thumb_url") ?: JSONObject.NULL)
+                        .put("isOffline", extras?.getBoolean("is_offline", false) ?: false)
+                        .put("isCurrent", i == curQueueIdx)
+                )
+            }
+        }
+        root.put("queue", queueArr)
+        root.put("currentQueueIndex", curQueueIdx)
 
         root.put(
             "sync",
@@ -272,6 +296,7 @@ class NativeAudioBridge(
                 .put("thumbnail", activeThumb ?: JSONObject.NULL)
                 .put("codecLabel", playback.codecLabel)
                 .put("isOffline", playback.isOffline)
+                .put("isFavorite", currentTrackEntity?.isFavorite ?: false)
                 .put("isPlaying", playback.isPlaying)
                 .put("positionMs", playback.positionMs)
                 .put("durationMs", playback.durationMs)
@@ -317,6 +342,26 @@ class NativeAudioBridge(
 
         return root.toString()
     }
+
+    private fun trackToJson(tr: TrackEntity): JSONObject =
+        JSONObject()
+            .put("id", tr.id)
+            .put("playlistId", tr.playlistId)
+            .put("videoId", tr.videoId)
+            .put("title", tr.title)
+            .put("artist", tr.artist)
+            .put("durationSec", tr.durationSec)
+            .put("durationText", YouTubeExtractor.formatDuration(tr.durationSec))
+            .put("thumbnail", thumbUrlFor(tr) ?: JSONObject.NULL)
+            .put("codec", tr.codecInfo ?: "")
+            .put("bitrateKbps", tr.bitrateKbps)
+            .put("fileSizeBytes", tr.fileSizeBytes)
+            .put("cacheProgress", tr.cacheProgress)
+            .put("cacheState", tr.cacheState.name)
+            .put("isFavorite", tr.isFavorite)
+            .put("lastPlayedAt", tr.lastPlayedAt)
+            .put("playCount", tr.playCount)
+            .put("error", tr.errorMessage ?: JSONObject.NULL)
 
     private fun thumbUrlFor(track: TrackEntity): String? {
         val local = track.localThumbPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
@@ -583,6 +628,117 @@ class NativeAudioBridge(
         if (track.cacheState != CacheState.CACHED || track.localAudioPath.isNullOrBlank()) return false
         val f = File(track.localAudioPath)
         return f.isFile && f.length() >= 1024L
+    }
+
+    @JavascriptInterface
+    fun toggleFavorite(trackId: String) {
+        scope.launch {
+            val nowFav = repo.toggleFavorite(trackId)
+            haptic("confirm")
+            toastMessage.value = if (nowFav) "Đã thêm vào Yêu thích." else "Đã bỏ khỏi Yêu thích."
+        }
+    }
+
+    @JavascriptInterface
+    fun playCollection(kind: String, startTrackId: String?, useSmartShuffle: Boolean) {
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val list = when (kind) {
+                "favorites" -> repo.getFavoriteTracks()
+                "history" -> repo.getRecentlyPlayed(40)
+                else -> emptyList()
+            }
+            val playable = list.filter { isPlayableLocalTrack(it) }
+            if (playable.isEmpty()) {
+                val target = list.firstOrNull { it.id == startTrackId } ?: list.firstOrNull()
+                if (target != null) {
+                    playTrackInternal(target.id, target.playlistId)
+                } else {
+                    toastMessage.value = "Danh sách này chưa có bài hát nào."
+                }
+                return@launch
+            }
+            val startIdx = if (!startTrackId.isNullOrBlank()) {
+                playable.indexOfFirst { it.id == startTrackId }.coerceAtLeast(0)
+            } else if (useSmartShuffle) {
+                SmartShuffleEngine.buildSmartShuffleOrder(
+                    playable.map { SmartTrackRef(it.id, it.artist) },
+                    0
+                ).firstOrNull() ?: 0
+            } else 0
+
+            ctrl.setMediaItems(playable.map { buildLocalMediaItem(it) }, startIdx, 0L)
+            ctrl.prepare()
+            ctrl.play()
+            PlaybackService.activeInstance?.applySmartShuffle(useSmartShuffle)
+        }
+    }
+
+    @JavascriptInterface
+    fun jumpToQueueIndex(index: Int) {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            if (index in 0 until ctrl.mediaItemCount) {
+                ctrl.seekToDefaultPosition(index)
+                if (ctrl.playbackState == Player.STATE_IDLE) ctrl.prepare()
+                ctrl.play()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun removeFromQueue(index: Int) {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            if (index in 0 until ctrl.mediaItemCount && ctrl.mediaItemCount > 1) {
+                ctrl.removeMediaItem(index)
+                PlaybackService.activeInstance?.emitSnapshot()
+                requestState()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            val count = ctrl.mediaItemCount
+            if (fromIndex in 0 until count && toIndex in 0 until count && fromIndex != toIndex) {
+                ctrl.moveMediaItem(fromIndex, toIndex)
+                PlaybackService.activeInstance?.emitSnapshot()
+                requestState()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun clearUpcomingQueue() {
+        scope.launch {
+            val ctrl = ensureController() ?: return@launch
+            val cur = ctrl.currentMediaItemIndex
+            val count = ctrl.mediaItemCount
+            if (cur >= 0 && cur + 1 < count) {
+                ctrl.removeMediaItems(cur + 1, count)
+                toastMessage.value = "Đã dọn các bài chờ phía sau."
+                requestState()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun haptic(kind: String) {
+        webView.post {
+            val code = when (kind) {
+                "confirm" -> HapticFeedbackConstants.CONTEXT_CLICK
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            webView.performHapticFeedback(code)
+        }
     }
 
     @JavascriptInterface

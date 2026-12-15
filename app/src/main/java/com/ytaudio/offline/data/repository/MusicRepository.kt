@@ -80,7 +80,10 @@ class MusicRepository(
                     old?.sortOrder ?: (existingTracks.size + idx)
                 } else {
                     idx
-                }
+                },
+                isFavorite = old?.isFavorite ?: cachedElsewhere?.isFavorite ?: false,
+                lastPlayedAt = old?.lastPlayedAt ?: cachedElsewhere?.lastPlayedAt ?: 0L,
+                playCount = old?.playCount ?: cachedElsewhere?.playCount ?: 0
             )
         }
 
@@ -198,6 +201,21 @@ class MusicRepository(
         val failed = trackDao.getTracksForPlaylist(playlistId).filter { it.cacheState == CacheState.FAILED }
         failed.forEach { trackDao.updateCacheProgress(it.id, CacheState.PENDING, 0, null) }
     }
+
+    suspend fun toggleFavorite(trackId: String): Boolean {
+        val track = trackDao.getById(trackId) ?: return false
+        val next = !track.isFavorite
+        trackDao.setFavoriteByVideoId(track.videoId, next)
+        return next
+    }
+
+    suspend fun recordTrackPlayed(trackId: String) {
+        trackDao.recordPlay(trackId, System.currentTimeMillis())
+    }
+
+    suspend fun getFavoriteTracks(): List<TrackEntity> = trackDao.getFavoriteTracks()
+
+    suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity> = trackDao.getRecentlyPlayed(limit)
 
     suspend fun deletePlaylistAndCache(playlistId: String) {
         val tracks = trackDao.getTracksForPlaylist(playlistId)

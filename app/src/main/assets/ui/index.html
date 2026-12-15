@@ -26,7 +26,7 @@
         </div>
       </div>
       <div class="header-right">
-        <span class="pill-badge" id="ui-version-badge">2.1.1</span>
+        <span class="pill-badge" id="ui-version-badge">2.2.0</span>
       </div>
     </header>
 
@@ -66,13 +66,19 @@
           </div>
         </div>
 
-        <!-- Search + Quick Play Row -->
+        <!-- Search + Quick Filter + Quick Play Row -->
         <div class="library-toolbar" id="library-toolbar" hidden>
           <div class="search-wrap">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
             </svg>
             <input type="search" id="track-search" placeholder="Tìm bài hát hoặc nghệ sĩ..." autocomplete="off" />
+          </div>
+          <div class="filter-rail" id="library-filters" role="tablist" aria-label="Bộ lọc thư viện">
+            <button type="button" class="filter-chip is-active" data-filter="all">Tất cả</button>
+            <button type="button" class="filter-chip" data-filter="offline">Đã lưu Offline</button>
+            <button type="button" class="filter-chip" data-filter="favorites">Yêu thích</button>
+            <button type="button" class="filter-chip" data-filter="history">Nghe gần đây</button>
           </div>
           <div class="play-row">
             <button type="button" class="btn-gold" id="btn-play-all">
@@ -190,9 +196,9 @@
               <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
               <h2 class="card-heading">Phiên bản giao diện</h2>
             </div>
-            <span class="pill-badge" id="settings-version-pill">2.1.1</span>
+            <span class="pill-badge" id="settings-version-pill">2.2.0</span>
           </div>
-          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.1.1</p>
+          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.2.0</p>
 
           <div class="ota-btn-row">
             <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
@@ -224,7 +230,9 @@
       <div class="mini-tap-area" id="mini-tap-area">
         <div class="mini-art-wrap">
           <img id="mini-thumb" alt="" hidden />
-          <div class="art-fallback" id="mini-art-fallback">♪</div>
+          <div class="art-fallback" id="mini-art-fallback" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </div>
         </div>
         <div class="mini-meta">
           <strong id="mini-title">Chưa phát bài nào</strong>
@@ -295,9 +303,16 @@
         </div>
       </div>
 
-      <div class="np-meta">
-        <h2 id="np-title">Chưa phát bài nào</h2>
-        <p id="np-artist">109 Hz Offline</p>
+      <div class="np-meta-row">
+        <div class="np-meta">
+          <h2 id="np-title">Chưa phát bài nào</h2>
+          <p id="np-artist">109 Hz Offline</p>
+        </div>
+        <button type="button" class="icon-circle-btn np-fav-btn" id="np-fav-btn" aria-label="Yêu thích bài hát">
+          <svg id="np-ic-heart" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+          </svg>
+        </button>
       </div>
 
       <div class="np-scrubber">
@@ -336,6 +351,7 @@
 
       <div class="np-utility-bar">
         <button type="button" class="np-chip-btn" id="btn-sleep-timer">Hẹn giờ: Tắt</button>
+        <button type="button" class="np-chip-btn" id="btn-np-queue">Hàng đợi</button>
         <button type="button" class="np-chip-btn" id="btn-speed-cycle">Tốc độ: 1.0x</button>
       </div>
     </div>

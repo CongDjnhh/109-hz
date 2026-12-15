@@ -10,6 +10,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
@@ -84,15 +86,35 @@ interface TrackDao {
         bitrateKbps: Int,
         fileSizeBytes: Long
     )
+
+    @Query("UPDATE tracks SET isFavorite = :favorite WHERE videoId = :videoId")
+    suspend fun setFavoriteByVideoId(videoId: String, favorite: Boolean)
+
+    @Query("UPDATE tracks SET lastPlayedAt = :playedAt, playCount = playCount + 1 WHERE id = :id")
+    suspend fun recordPlay(id: String, playedAt: Long)
+
+    @Query("SELECT * FROM tracks WHERE isFavorite = 1 GROUP BY videoId ORDER BY sortOrder ASC")
+    suspend fun getFavoriteTracks(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE lastPlayedAt > 0 GROUP BY videoId ORDER BY lastPlayedAt DESC LIMIT :limit")
+    suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity>
 }
 
-@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 1, exportSchema = false)
+@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 2, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun trackDao(): TrackDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lastPlayedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN playCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -102,7 +124,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "yt_offline_music.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }

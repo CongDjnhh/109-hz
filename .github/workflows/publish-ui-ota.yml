@@ -41,8 +41,8 @@ jobs:
                       zf.write(f, arcname=f.relative_to(ui_dir).as_posix())
           sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
-          base_ver = "2.1.1"
-          version = base_ver if run_num == 1 else f"{base_ver}-ota.{run_num}"
+          base_ver = "2.2.0"
+          version = f"{base_ver}-ota.{run_num}"
           notes = os.environ.get("OTA_NOTES", "Cập nhật giao diện 109 Hz")
           Path("dist_ota/manifest.json").write_text(
               json.dumps({"version": version, "bundleUrl": "ui-bundle.zip", "sha256": sha, "notes": notes}, ensure_ascii=False, indent=2),

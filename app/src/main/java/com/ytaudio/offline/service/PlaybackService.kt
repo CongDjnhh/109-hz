@@ -153,6 +153,11 @@ class PlaybackService : MediaSessionService() {
                 if (_snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
                 }
+                mediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let { id ->
+                    serviceScope.launch(Dispatchers.IO) {
+                        runCatching { (application as App).repository.recordTrackPlayed(id) }
+                    }
+                }
                 emitSnapshot()
                 saveLastPosition()
             }

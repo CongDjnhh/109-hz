@@ -10,8 +10,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
+import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.ytaudio.offline.data.cache.OfflineCacheManager
+import com.ytaudio.offline.data.db.AppDatabase
+import com.ytaudio.offline.data.model.CacheState
+import com.ytaudio.offline.data.model.PlaylistEntity
+import com.ytaudio.offline.data.model.TrackEntity
+import com.ytaudio.offline.data.repository.MusicRepository
 import com.ytaudio.offline.ota.OtaState
 import com.ytaudio.offline.ota.OtaUiUpdater
 import com.ytaudio.offline.service.OfflineSyncService
@@ -137,6 +146,7 @@ class PlaybackAndManifestRobolectricTest {
             assertEquals(1.25f, PlaybackService.snapshot.value.speed, 0.01f)
             assertEquals("END_OF_TRACK", PlaybackService.snapshot.value.sleepMode)
 
+            player.moveMediaItem(0, 0)
             player.pause()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse("Expected playWhenReady=false after pause()", player.playWhenReady)
@@ -144,6 +154,68 @@ class PlaybackAndManifestRobolectricTest {
             controller.destroy()
         }
         assertNull(PlaybackService.activeInstance)
+    }
+
+    @Test
+    fun `Room MIGRATION_1_2 preserves existing playlists and tracks and supports favorites and history`() {
+        val context = ApplicationProvider.getApplicationContext<App>()
+        val dbName = "migration_test_v1_v2.db"
+        context.deleteDatabase(dbName)
+
+        // Create authentic v1 schema database using SQLiteOpenHelper directly
+        val v1Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `playlists` (`id` TEXT NOT NULL, `sourceUrl` TEXT NOT NULL, `title` TEXT NOT NULL, `uploader` TEXT NOT NULL, `thumbnailUrl` TEXT, `trackCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                    )
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `tracks` (`id` TEXT NOT NULL, `playlistId` TEXT NOT NULL, `videoId` TEXT NOT NULL, `sourceUrl` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `durationSec` INTEGER NOT NULL, `thumbnailUrl` TEXT, `localThumbPath` TEXT, `localAudioPath` TEXT, `codecInfo` TEXT, `bitrateKbps` INTEGER NOT NULL, `fileSizeBytes` INTEGER NOT NULL, `cacheProgress` INTEGER NOT NULL, `cacheState` TEXT NOT NULL, `errorMessage` TEXT, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_playlistId` ON `tracks` (`playlistId`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_videoId` ON `tracks` (`videoId`)")
+                    db.execSQL(
+                        "INSERT INTO playlists VALUES ('pl1','https://youtube.com/playlist?list=pl1','HVL','MCK',NULL,1,1000)"
+                    )
+                    db.execSQL(
+                        "INSERT INTO tracks VALUES ('pl1__v1','pl1','v1','https://youtube.com/watch?v=v1','Elegie','MCK',200,NULL,NULL,'/tmp/a.webm','opus',160,4096,100,'CACHED',NULL,0)"
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+        FrameworkSQLiteOpenHelperFactory().create(v1Config).writableDatabase.close()
+
+        val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val repo = MusicRepository(context, migratedDb)
+            runBlocking {
+                val tracks = repo.getTracksForPlaylist("pl1")
+                assertEquals(1, tracks.size)
+                assertEquals("Elegie", tracks[0].title)
+                assertFalse(tracks[0].isFavorite)
+                assertEquals(0L, tracks[0].lastPlayedAt)
+
+                val favResult = repo.toggleFavorite("pl1__v1")
+                assertTrue(favResult)
+                assertEquals(1, repo.getFavoriteTracks().size)
+
+                repo.recordTrackPlayed("pl1__v1")
+                val hist = repo.getRecentlyPlayed()
+                assertEquals(1, hist.size)
+                assertEquals(1, hist[0].playCount)
+                assertTrue(hist[0].lastPlayedAt > 0L)
+            }
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
     }
 
     @Test

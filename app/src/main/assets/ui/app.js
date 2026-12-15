@@ -14,7 +14,9 @@
 
   const uiState = {
     activeTab: "library",
+    libraryFilter: "all",
     nowPlayingOpen: false,
+    queueModalOpen: false,
     searchQuery: "",
     isSeeking: false,
     lastExtractedThumb: null,
@@ -25,6 +27,24 @@
 
   function bridge() {
     return window.NativeAudio || null;
+  }
+
+  function triggerHaptic(kind) {
+    if (bridge() && typeof bridge().haptic === "function") {
+      bridge().haptic(kind || "tick");
+    }
+  }
+
+  function musicNoteSvg(size) {
+    return '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+  }
+
+  function heartSvg(filled) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="' + (filled ? "currentColor" : "none") + '" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>';
+  }
+
+  function moreDotsSvg() {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>';
   }
 
   function formatDuration(sec) {
@@ -119,7 +139,8 @@
   const modalTitle = document.getElementById("modal-title");
   const modalBody = document.getElementById("modal-body");
 
-  function openModal(title, builderFn) {
+  function openModal(title, builderFn, opts) {
+    uiState.queueModalOpen = Boolean(opts && opts.isQueue);
     modalTitle.textContent = title;
     modalBody.innerHTML = "";
     builderFn(modalBody);
@@ -127,6 +148,7 @@
   }
 
   function closeModal() {
+    uiState.queueModalOpen = false;
     modalBackdrop.hidden = true;
   }
 
@@ -178,7 +200,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "2.1.1";
+    const ver = s.ota ? s.ota.activeVersion : "2.2.0";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = "Kho ẩn: " + formatBytes(s.cacheBytes);
@@ -190,6 +212,9 @@
     renderDsp(s);
     renderOta(s);
     renderPlayer(s);
+    if (uiState.queueModalOpen && !modalBackdrop.hidden) {
+      renderQueueBody(modalBody, s);
+    }
   };
 
   function renderPlaylists(s) {
@@ -201,7 +226,7 @@
       const emptyBtn = document.createElement("button");
       emptyBtn.type = "button";
       emptyBtn.className = "pl-card";
-      emptyBtn.innerHTML = '<div class="pl-cover">♪</div><p class="pl-name">Chưa có playlist</p><p class="pl-sub">Bấm Thêm nhạc</p>';
+      emptyBtn.innerHTML = '<div class="pl-cover">' + musicNoteSvg(24) + '</div><p class="pl-name">Chưa có playlist</p><p class="pl-sub">Bấm Thêm nhạc</p>';
       emptyBtn.addEventListener("click", function () { switchTab("add"); });
       rail.appendChild(emptyBtn);
       return;
@@ -220,7 +245,7 @@
         img.alt = "";
         cover.appendChild(img);
       } else {
-        cover.textContent = "♪";
+        cover.innerHTML = musicNoteSvg(24);
       }
 
       const tag = document.createElement("span");
@@ -289,15 +314,33 @@
     }
   }
 
+  function getFilteredTracks(s) {
+    const filter = uiState.libraryFilter;
+    let sourceTracks = s.tracks || [];
+    if (filter === "offline") {
+      sourceTracks = sourceTracks.filter(function (t) { return t.cacheState === "CACHED"; });
+    } else if (filter === "favorites") {
+      sourceTracks = s.favorites || [];
+    } else if (filter === "history") {
+      sourceTracks = s.history || [];
+    }
+
+    const q = uiState.searchQuery.trim().toLowerCase();
+    if (!q) return sourceTracks;
+    return sourceTracks.filter(function (t) {
+      return t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q);
+    });
+  }
+
   function renderTracks(s) {
     const toolbar = document.getElementById("library-toolbar");
     const listEl = document.getElementById("track-list");
     listEl.innerHTML = "";
 
-    const tracks = s.tracks || [];
-    toolbar.hidden = !s.activePlaylistId;
+    const hasAnyCollection = Boolean(s.activePlaylistId) || (s.favorites && s.favorites.length) || (s.history && s.history.length);
+    toolbar.hidden = !hasAnyCollection;
 
-    if (!s.activePlaylistId) {
+    if (!hasAnyCollection) {
       const empty = document.createElement("div");
       empty.className = "empty-box";
       empty.innerHTML = "<strong>Thư viện đang trống</strong><br/>Chuyển sang mục <b>Thêm nhạc</b> và dán link YouTube playlist để nghe offline.";
@@ -305,17 +348,18 @@
       return;
     }
 
-    const q = uiState.searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? tracks.filter(function (t) {
-          return t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q);
-        })
-      : tracks;
+    const filtered = getFilteredTracks(s);
 
     if (!filtered.length) {
       const none = document.createElement("div");
       none.className = "empty-box";
-      none.textContent = "Không tìm thấy bài hát phù hợp.";
+      if (uiState.libraryFilter === "favorites") {
+        none.textContent = "Chưa có bài hát yêu thích nào. Chạm biểu tượng trái tim để lưu bài bạn thích.";
+      } else if (uiState.libraryFilter === "history") {
+        none.textContent = "Chưa có lịch sử nghe gần đây.";
+      } else {
+        none.textContent = "Không tìm thấy bài hát phù hợp.";
+      }
       listEl.appendChild(none);
       return;
     }
@@ -334,7 +378,7 @@
         img.loading = "lazy";
         thumb.appendChild(img);
       } else {
-        thumb.textContent = "♪";
+        thumb.innerHTML = musicNoteSvg(18);
       }
 
       const info = document.createElement("div");
@@ -363,10 +407,22 @@
         status.textContent = "Chờ";
       }
 
+      const favBtn = document.createElement("button");
+      favBtn.type = "button";
+      favBtn.className = "tr-fav-btn" + (tr.isFavorite ? " is-fav" : "");
+      favBtn.innerHTML = heartSvg(Boolean(tr.isFavorite));
+      favBtn.setAttribute("aria-label", tr.isFavorite ? "Bỏ yêu thích" : "Yêu thích");
+      favBtn.setAttribute("aria-pressed", tr.isFavorite ? "true" : "false");
+      favBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        triggerHaptic("confirm");
+        if (bridge()) bridge().toggleFavorite(tr.id);
+      });
+
       const more = document.createElement("button");
       more.type = "button";
       more.className = "tr-more-btn";
-      more.textContent = "⋮";
+      more.innerHTML = moreDotsSvg();
       more.setAttribute("aria-label", "Tùy chọn bài hát");
       more.addEventListener("click", function (e) {
         e.stopPropagation();
@@ -376,10 +432,17 @@
       row.appendChild(thumb);
       row.appendChild(info);
       row.appendChild(status);
+      row.appendChild(favBtn);
       row.appendChild(more);
 
       row.addEventListener("click", function () {
-        if (bridge()) bridge().playTrack(tr.id, tr.playlistId);
+        triggerHaptic("tick");
+        if (!bridge()) return;
+        if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
+          bridge().playCollection(uiState.libraryFilter, tr.id, false);
+        } else {
+          bridge().playTrack(tr.id, tr.playlistId);
+        }
       });
 
       listEl.appendChild(row);
@@ -552,6 +615,13 @@
     document.getElementById("np-artist").textContent = p.artist;
     document.getElementById("np-codec-pill").textContent = p.codecLabel || (p.isOffline ? "109 HZ · OFFLINE" : "STREAM");
 
+    const npFavBtn = document.getElementById("np-fav-btn");
+    npFavBtn.classList.toggle("is-fav", Boolean(p.isFavorite));
+    npFavBtn.setAttribute("aria-pressed", p.isFavorite ? "true" : "false");
+
+    const qCount = (s.queue || []).length;
+    document.getElementById("btn-np-queue").textContent = qCount > 0 ? "Hàng đợi (" + qCount + ")" : "Hàng đợi";
+
     const pct = p.durationMs > 0 ? Math.min(100, (p.positionMs / p.durationMs) * 100) : 0;
     document.getElementById("mini-progress-line").style.width = pct.toFixed(1) + "%";
 
@@ -579,6 +649,17 @@
   }
 
   // Event Listeners
+  document.querySelectorAll(".filter-chip").forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      uiState.libraryFilter = chip.dataset.filter || "all";
+      document.querySelectorAll(".filter-chip").forEach(function (c) {
+        c.classList.toggle("is-active", c === chip);
+      });
+      triggerHaptic("tick");
+      if (uiState.native) renderTracks(uiState.native);
+    });
+  });
+
   document.getElementById("track-search").addEventListener("input", function (e) {
     uiState.searchQuery = e.target.value;
     if (uiState.native) renderTracks(uiState.native);
@@ -586,12 +667,24 @@
 
   document.getElementById("btn-play-all").addEventListener("click", function () {
     const s = uiState.native;
-    if (bridge() && s && s.activePlaylistId) bridge().playAll(s.activePlaylistId, false);
+    if (!bridge() || !s) return;
+    triggerHaptic("confirm");
+    if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
+      bridge().playCollection(uiState.libraryFilter, null, false);
+    } else if (s.activePlaylistId) {
+      bridge().playAll(s.activePlaylistId, false);
+    }
   });
 
   document.getElementById("btn-play-smart").addEventListener("click", function () {
     const s = uiState.native;
-    if (bridge() && s && s.activePlaylistId) bridge().playAll(s.activePlaylistId, true);
+    if (!bridge() || !s) return;
+    triggerHaptic("confirm");
+    if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
+      bridge().playCollection(uiState.libraryFilter, null, true);
+    } else if (s.activePlaylistId) {
+      bridge().playAll(s.activePlaylistId, true);
+    }
   });
 
   document.getElementById("btn-delete-playlist").addEventListener("click", function () {
@@ -743,6 +836,155 @@
     if (bridge()) bridge().setPlaybackSpeed(next);
   });
 
+  document.getElementById("np-fav-btn").addEventListener("click", function () {
+    const s = uiState.native;
+    if (bridge() && s && s.player && s.player.trackId) {
+      triggerHaptic("confirm");
+      bridge().toggleFavorite(s.player.trackId);
+    }
+  });
+
+  function renderQueueBody(body, s) {
+    body.innerHTML = "";
+    const queue = (s && s.queue) ? s.queue : [];
+    if (!queue.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-box";
+      empty.textContent = "Hàng đợi phát đang trống.";
+      body.appendChild(empty);
+      return;
+    }
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "queue-list";
+    queue.forEach(function (item) {
+      const row = document.createElement("div");
+      row.className = "queue-row" + (item.isCurrent ? " is-current" : "");
+
+      const meta = document.createElement("button");
+      meta.type = "button";
+      meta.className = "queue-meta";
+      meta.innerHTML = "<strong></strong><span></span>";
+      meta.querySelector("strong").textContent = (item.isCurrent ? "▶ " : "") + item.title;
+      meta.querySelector("span").textContent = item.artist + (item.isOffline ? " · Offline" : "");
+      meta.addEventListener("click", function () {
+        if (bridge()) bridge().jumpToQueueIndex(item.index);
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "queue-actions";
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "queue-icon-btn";
+      upBtn.textContent = "↑";
+      upBtn.disabled = item.index <= 0;
+      upBtn.setAttribute("aria-label", "Đẩy lên");
+      upBtn.addEventListener("click", function () {
+        triggerHaptic("tick");
+        if (bridge()) bridge().moveQueueItem(item.index, item.index - 1);
+      });
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "queue-icon-btn";
+      downBtn.textContent = "↓";
+      downBtn.disabled = item.index >= queue.length - 1;
+      downBtn.setAttribute("aria-label", "Đẩy xuống");
+      downBtn.addEventListener("click", function () {
+        triggerHaptic("tick");
+        if (bridge()) bridge().moveQueueItem(item.index, item.index + 1);
+      });
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "queue-icon-btn";
+      rmBtn.textContent = "×";
+      rmBtn.disabled = queue.length <= 1;
+      rmBtn.setAttribute("aria-label", "Xóa khỏi hàng đợi");
+      rmBtn.addEventListener("click", function () {
+        triggerHaptic("tick");
+        if (bridge()) bridge().removeFromQueue(item.index);
+      });
+
+      actions.appendChild(upBtn);
+      actions.appendChild(downBtn);
+      actions.appendChild(rmBtn);
+      row.appendChild(meta);
+      row.appendChild(actions);
+      listWrap.appendChild(row);
+    });
+    body.appendChild(listWrap);
+
+    if (queue.length > 1) {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "modal-action is-danger";
+      clearBtn.textContent = "Dọn các bài chờ phía sau";
+      clearBtn.addEventListener("click", function () {
+        if (bridge()) bridge().clearUpcomingQueue();
+      });
+      body.appendChild(clearBtn);
+    }
+  }
+
+  document.getElementById("btn-np-queue").addEventListener("click", function () {
+    openModal("Hàng đợi phát", function (body) {
+      renderQueueBody(body, uiState.native);
+    }, { isQueue: true });
+  });
+
+  // Swipe-horizontal on Mini-Player to skip Next / Prev; Swipe-down on Now Playing to close
+  (function setupTouchGestures() {
+    const miniTap = document.getElementById("mini-tap-area");
+    let miniStartX = 0;
+    let miniStartY = 0;
+    miniTap.addEventListener("touchstart", function (e) {
+      if (e.touches.length !== 1) return;
+      miniStartX = e.touches[0].clientX;
+      miniStartY = e.touches[0].clientY;
+    }, { passive: true });
+    miniTap.addEventListener("touchend", function (e) {
+      if (!e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - miniStartX;
+      const dy = e.changedTouches[0].clientY - miniStartY;
+      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        triggerHaptic("confirm");
+        if (bridge()) {
+          if (dx < 0) bridge().skipNext();
+          else bridge().skipPrevious();
+        }
+      }
+    }, { passive: true });
+
+    let npStartY = 0;
+    let npDragging = false;
+    npSheet.addEventListener("touchstart", function (e) {
+      if (!uiState.nowPlayingOpen || e.touches.length !== 1) return;
+      if (e.target && e.target.tagName === "INPUT") return;
+      npStartY = e.touches[0].clientY;
+      npDragging = true;
+      npSheet.style.transition = "none";
+    }, { passive: true });
+    npSheet.addEventListener("touchmove", function (e) {
+      if (!npDragging || !e.touches.length) return;
+      const dy = e.touches[0].clientY - npStartY;
+      if (dy > 0) {
+        npSheet.style.transform = "translateY(" + dy + "px)";
+      }
+    }, { passive: true });
+    npSheet.addEventListener("touchend", function (e) {
+      if (!npDragging) return;
+      npDragging = false;
+      npSheet.style.transition = "";
+      npSheet.style.transform = "";
+      const dy = e.changedTouches.length ? e.changedTouches[0].clientY - npStartY : 0;
+      if (dy > 110) {
+        setNowPlayingOpen(false);
+      }
+    }, { passive: true });
+  })();
+
   document.getElementById("btn-sleep-timer").addEventListener("click", function () {
     openModal("Hẹn giờ tắt nhạc", function (body) {
       [
@@ -798,7 +1040,10 @@
           codec: "opus",
           bitrateKbps: 160,
           cacheProgress: 100,
-          cacheState: "CACHED"
+          cacheState: "CACHED",
+          isFavorite: true,
+          lastPlayedAt: 1734250000000,
+          playCount: 4
         },
         {
           id: "t2",
@@ -811,9 +1056,49 @@
           codec: "opus",
           bitrateKbps: 158,
           cacheProgress: 100,
-          cacheState: "CACHED"
+          cacheState: "CACHED",
+          isFavorite: false,
+          lastPlayedAt: 1734240000000,
+          playCount: 2
         }
       ],
+      favorites: [
+        {
+          id: "t1",
+          playlistId: "PLG5bpInXG8Sc",
+          videoId: "X_mlfWmepCA",
+          title: "Elegie",
+          artist: "MCK",
+          durationText: "3:24",
+          thumbnail: null,
+          codec: "opus",
+          bitrateKbps: 160,
+          cacheProgress: 100,
+          cacheState: "CACHED",
+          isFavorite: true
+        }
+      ],
+      history: [
+        {
+          id: "t1",
+          playlistId: "PLG5bpInXG8Sc",
+          videoId: "X_mlfWmepCA",
+          title: "Elegie",
+          artist: "MCK",
+          durationText: "3:24",
+          thumbnail: null,
+          codec: "opus",
+          bitrateKbps: 160,
+          cacheProgress: 100,
+          cacheState: "CACHED",
+          isFavorite: true
+        }
+      ],
+      queue: [
+        { index: 0, trackId: "t1", title: "Elegie", artist: "MCK", thumbnail: null, isOffline: true, isCurrent: true },
+        { index: 1, trackId: "t2", title: "Chìm Sâu", artist: "MCK ft. Trung Trần", thumbnail: null, isOffline: true, isCurrent: false }
+      ],
+      currentQueueIndex: 0,
       sync: { isRunning: false, isPaused: false, completedCount: 30, totalCount: 30, currentTitle: "" },
       player: {
         trackId: "t1",
@@ -823,6 +1108,7 @@
         thumbnail: null,
         codecLabel: "OPUS · 160 KBPS · PURE",
         isOffline: true,
+        isFavorite: true,
         isPlaying: true,
         positionMs: 74000,
         durationMs: 204000,
@@ -847,12 +1133,12 @@
       },
       ota: {
         manifestUrl: "https://congdjnhh.github.io/109-hz/manifest.json",
-        activeVersion: "2.1.1",
+        activeVersion: "2.2.0",
         availableVersion: null,
         availableNotes: "",
         isCustomBundleActive: false,
         isChecking: false,
-        lastStatus: "Đang dùng giao diện gốc 2.1.1"
+        lastStatus: "Đang dùng giao diện gốc 2.2.0"
       }
     });
   }

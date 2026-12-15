@@ -52,5 +52,8 @@ data class TrackEntity(
     val cacheProgress: Int = 0,
     val cacheState: CacheState = CacheState.PENDING,
     val errorMessage: String? = null,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val isFavorite: Boolean = false,
+    val lastPlayedAt: Long = 0L,
+    val playCount: Int = 0
 )
