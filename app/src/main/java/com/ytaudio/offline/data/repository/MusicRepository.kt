@@ -217,6 +217,132 @@ class MusicRepository(
 
     suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity> = trackDao.getRecentlyPlayed(limit)
 
+    suspend fun createCustomPlaylist(title: String): PlaylistEntity {
+        val clean = title.trim().ifBlank { "Playlist của tôi" }
+        val id = "custom_${System.currentTimeMillis()}"
+        val pl = PlaylistEntity(
+            id = id,
+            sourceUrl = "local://custom/$id",
+            title = clean,
+            uploader = "109 Hz Cá nhân",
+            thumbnailUrl = null,
+            trackCount = 0
+        )
+        playlistDao.upsert(pl)
+        return pl
+    }
+
+    suspend fun renamePlaylist(playlistId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isNotBlank()) {
+            playlistDao.rename(playlistId, clean)
+        }
+    }
+
+    suspend fun addTrackToPlaylist(sourceTrackId: String, targetPlaylistId: String): Boolean {
+        val src = trackDao.getById(sourceTrackId) ?: return false
+        val targetPl = playlistDao.getById(targetPlaylistId) ?: return false
+        val newId = "${targetPlaylistId}_${src.videoId}"
+        val existing = trackDao.getById(newId)
+        if (existing != null) return false
+        val nextOrder = trackDao.maxSortOrder(targetPlaylistId) + 1
+        trackDao.upsert(
+            src.copy(
+                id = newId,
+                playlistId = targetPlaylistId,
+                sortOrder = nextOrder
+            )
+        )
+        val count = trackDao.getTracksForPlaylist(targetPlaylistId).size
+        playlistDao.updateTrackCount(targetPlaylistId, count)
+        if (targetPl.thumbnailUrl.isNullOrBlank() && !src.thumbnailUrl.isNullOrBlank()) {
+            playlistDao.upsert(targetPl.copy(thumbnailUrl = src.thumbnailUrl, trackCount = count))
+        }
+        return true
+    }
+
+    suspend fun removeTrackFromPlaylist(trackId: String) {
+        val track = trackDao.getById(trackId) ?: return
+        val oldAudio = track.localAudioPath
+        val oldThumb = track.localThumbPath
+        trackDao.deleteById(trackId)
+        val count = trackDao.getTracksForPlaylist(track.playlistId).size
+        playlistDao.updateTrackCount(track.playlistId, count)
+        val other = trackDao.findAnyCachedByVideoId(track.videoId)
+        if (other == null) {
+            cacheManager.deleteAudioIfUnreferenced(oldAudio, oldThumb)
+        }
+    }
+
+    suspend fun saveOnlineTrackToPlaylist(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?,
+        targetPlaylistId: String?
+    ): TrackEntity {
+        val playlistId = targetPlaylistId?.takeIf { it.isNotBlank() && playlistDao.getById(it) != null }
+            ?: YouTubeExtractor.SINGLE_TRACKS_PLAYLIST_ID
+        if (playlistDao.getById(playlistId) == null) {
+            playlistDao.upsert(
+                PlaylistEntity(
+                    id = playlistId,
+                    sourceUrl = "https://www.youtube.com",
+                    title = "Bài hát đã thêm",
+                    uploader = "109 Hz",
+                    thumbnailUrl = thumbnailUrl,
+                    trackCount = 0
+                )
+            )
+        }
+        val trackId = "${playlistId}_$videoId"
+        val existing = trackDao.getById(trackId)
+        if (existing != null) return existing
+
+        val reused = trackDao.findAnyCachedByVideoId(videoId)
+        val nextOrder = trackDao.maxSortOrder(playlistId) + 1
+        val entity = TrackEntity(
+            id = trackId,
+            playlistId = playlistId,
+            videoId = videoId,
+            sourceUrl = "https://www.youtube.com/watch?v=$videoId",
+            title = title,
+            artist = artist,
+            durationSec = durationSec,
+            thumbnailUrl = thumbnailUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            localThumbPath = reused?.localThumbPath,
+            localAudioPath = reused?.localAudioPath,
+            codecInfo = reused?.codecInfo,
+            bitrateKbps = reused?.bitrateKbps ?: 0,
+            fileSizeBytes = reused?.fileSizeBytes ?: 0L,
+            cacheProgress = if (reused != null) 100 else 0,
+            cacheState = if (reused != null) CacheState.CACHED else CacheState.PENDING,
+            sortOrder = nextOrder,
+            isFavorite = reused?.isFavorite ?: false,
+            lyricsSynced = reused?.lyricsSynced,
+            lyricsPlain = reused?.lyricsPlain
+        )
+        trackDao.upsert(entity)
+        val count = trackDao.getTracksForPlaylist(playlistId).size
+        playlistDao.updateTrackCount(playlistId, count)
+        return entity
+    }
+
+    suspend fun fetchAndSaveLyrics(trackId: String): com.ytaudio.offline.data.network.LyricsResult? {
+        val track = trackDao.getById(trackId) ?: return null
+        if (!track.lyricsSynced.isNullOrBlank() || !track.lyricsPlain.isNullOrBlank()) {
+            return com.ytaudio.offline.data.network.LyricsResult(track.lyricsSynced, track.lyricsPlain)
+        }
+        val res = com.ytaudio.offline.data.network.LyricsClient.fetchLyrics(
+            rawTitle = track.title,
+            rawArtist = track.artist,
+            durationSec = track.durationSec
+        ) ?: return null
+        trackDao.updateLyricsByVideoId(track.videoId, res.syncedLyrics, res.plainLyrics)
+        return res
+    }
+
     suspend fun deletePlaylistAndCache(playlistId: String) {
         val tracks = trackDao.getTracksForPlaylist(playlistId)
         playlistDao.deleteById(playlistId)

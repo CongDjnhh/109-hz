@@ -55,5 +55,7 @@ data class TrackEntity(
     val sortOrder: Int = 0,
     val isFavorite: Boolean = false,
     val lastPlayedAt: Long = 0L,
-    val playCount: Int = 0
+    val playCount: Int = 0,
+    val lyricsSynced: String? = null,
+    val lyricsPlain: String? = null
 )

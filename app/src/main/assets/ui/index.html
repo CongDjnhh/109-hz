@@ -33,7 +33,7 @@
             <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
           </svg>
         </button>
-        <span class="pill-badge" id="ui-version-badge">2.3.0</span>
+        <span class="pill-badge" id="ui-version-badge">3.0.0</span>
       </div>
     </header>
 
@@ -48,11 +48,50 @@
 
     <!-- Main Scrollable Tab Views -->
     <main class="views-container">
-      <!-- TAB 1: LIBRARY -->
-      <section class="tab-view is-active" id="view-library" aria-label="Thư viện">
+      <!-- TAB 1: HOME FEED -->
+      <section class="tab-view is-active" id="view-home" aria-label="Trang chủ">
+        <div class="section-head home-hero-head">
+          <div>
+            <p class="kicker" id="home-date-kicker">109 HZ · STUDIO</p>
+            <h2 class="home-greeting" id="home-greeting">Chào buổi tối</h2>
+          </div>
+          <button type="button" class="pill-btn pill-btn-gold" id="btn-home-quick-mix">Phát Mix</button>
+        </div>
+
+        <div class="home-quick-grid" id="home-quick-grid"></div>
+
+        <div class="home-section" id="home-recent-section" hidden>
+          <div class="section-head">
+            <h3>Nghe gần đây</h3>
+            <button type="button" class="text-link-btn" id="btn-home-all-recent">Xem tất cả</button>
+          </div>
+          <div class="home-card-rail" id="home-recent-rail"></div>
+        </div>
+
+        <div class="home-section" id="home-mix-section">
+          <div class="section-head">
+            <h3>Dành riêng cho bạn</h3>
+            <span class="muted-meta">Daily Mix 109 Hz</span>
+          </div>
+          <div class="home-card-rail" id="home-mix-rail"></div>
+        </div>
+
+        <div class="home-section" id="home-artists-section" hidden>
+          <div class="section-head">
+            <h3>Nghệ sĩ nghe nhiều nhất</h3>
+          </div>
+          <div class="artist-rail" id="home-artists-rail"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: LIBRARY -->
+      <section class="tab-view" id="view-library" aria-label="Thư viện">
         <div class="section-head">
           <h2>Thư viện ngoại tuyến</h2>
-          <span class="muted-meta" id="library-storage-meta">0 MB</span>
+          <div class="section-head-actions">
+            <span class="muted-meta" id="library-storage-meta">0 MB</span>
+            <button type="button" class="pill-btn pill-btn-gold" id="btn-create-playlist">+ Tạo Playlist</button>
+          </div>
         </div>
         <div class="playlist-rail" id="playlist-rail"></div>
 
@@ -99,6 +138,11 @@
               </svg>
               <span>Smart Shuffle</span>
             </button>
+            <button type="button" class="icon-circle-btn" id="btn-rename-playlist" title="Đổi tên playlist" aria-label="Đổi tên playlist">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+              </svg>
+            </button>
             <button type="button" class="icon-circle-btn danger" id="btn-delete-playlist" title="Xóa playlist & giải phóng bộ nhớ" aria-label="Xóa playlist">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>
@@ -111,8 +155,23 @@
         <div class="track-list" id="track-list"></div>
       </section>
 
-      <!-- TAB 2: ADD LINK -->
-      <section class="tab-view" id="view-add" aria-label="Thêm nhạc">
+      <!-- TAB 3: SEARCH & IMPORT -->
+      <section class="tab-view" id="view-add" aria-label="Tìm kiếm và thêm nhạc">
+        <div class="studio-card search-online-card">
+          <p class="kicker">TÌM KIẾM TRỰC TIẾP · KHÔNG CẦN DÁN LINK</p>
+          <h2 class="card-heading">Tìm bài hát hoặc nghệ sĩ</h2>
+          <div class="online-search-row">
+            <input
+              type="search"
+              id="online-search-input"
+              class="text-input"
+              placeholder="Gõ tên bài hát, ca sĩ (VD: MCK, Sơn Tùng)..."
+              autocomplete="off"
+            />
+            <button type="button" class="btn-gold online-search-btn" id="btn-online-search">Tìm</button>
+          </div>
+          <div class="search-results-list" id="online-search-results"></div>
+        </div>
         <div class="studio-card">
           <p class="kicker">NHẬP NHẠC TRỰC TIẾP</p>
           <h2 class="card-heading">Dán link YouTube Playlist hoặc bài hát</h2>
@@ -210,6 +269,50 @@
           </div>
         </div>
 
+        <!-- 109 Hz Wrapped Stats Card -->
+        <div class="studio-card wrapped-card" id="wrapped-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">109 HZ WRAPPED · THỐNG KÊ CÁ NHÂN</p>
+              <h2 class="card-heading">Gu nghe nhạc của bạn</h2>
+            </div>
+            <span class="pill-badge" id="wrapped-plays-pill">0 lượt</span>
+          </div>
+          <div class="wrapped-metrics">
+            <div class="wrapped-metric">
+              <strong id="wrapped-minutes">0</strong>
+              <span>Phút đã nghe</span>
+            </div>
+            <div class="wrapped-metric">
+              <strong id="wrapped-offline">0</strong>
+              <span>Bài Offline</span>
+            </div>
+            <div class="wrapped-metric">
+              <strong id="wrapped-favs">0</strong>
+              <span>Yêu thích</span>
+            </div>
+          </div>
+          <div class="wrapped-top-list" id="wrapped-top-list"></div>
+        </div>
+
+        <!-- Crossfade & Gapless Audio Engine -->
+        <div class="studio-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">CHUYỂN BÀI MƯỢT MÀ · GAPLESS</p>
+              <h2 class="card-heading">Crossfade giữa các bài</h2>
+            </div>
+            <span class="pill-badge" id="crossfade-val">Tắt</span>
+          </div>
+          <p class="card-desc">Tự động giảm dần âm lượng cuối bài và tăng mượt vào bài tiếp theo (0–12 giây).</p>
+          <input type="range" id="crossfade-slider" min="0" max="12" step="1" value="0" class="crossfade-range" />
+          <div class="np-times">
+            <span>Tắt (Gapless)</span>
+            <span>6s</span>
+            <span>12s</span>
+          </div>
+        </div>
+
         <!-- Simplified 1-Tap OTA Update -->
         <div class="studio-card">
           <div class="card-row-head">
@@ -217,9 +320,9 @@
               <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
               <h2 class="card-heading">Phiên bản giao diện</h2>
             </div>
-            <span class="pill-badge" id="settings-version-pill">2.3.0</span>
+            <span class="pill-badge" id="settings-version-pill">3.0.0</span>
           </div>
-          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 2.3.0</p>
+          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 3.0.0</p>
 
           <div class="ota-btn-row">
             <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
@@ -272,19 +375,25 @@
       </div>
     </div>
 
-    <!-- Bottom Navigation -->
+    <!-- Bottom Navigation (4 Tabs) -->
     <nav class="bottom-nav" aria-label="Điều hướng chính">
-      <button type="button" class="nav-btn is-active" data-tab="library">
+      <button type="button" class="nav-btn is-active" data-tab="home">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>
+        </svg>
+        <span>Trang chủ</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="add">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+        </svg>
+        <span>Tìm kiếm</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="library">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
         </svg>
         <span>Thư viện</span>
-      </button>
-      <button type="button" class="nav-btn" data-tab="add">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
-          <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
-        </svg>
-        <span>Thêm nhạc</span>
       </button>
       <button type="button" class="nav-btn" data-tab="settings">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
@@ -322,9 +431,18 @@
       </div>
 
       <div class="np-artwork-stage">
-        <div class="np-artwork-card">
+        <div class="np-artwork-card" id="np-artwork-card">
           <img id="np-thumb" alt="" hidden />
           <div class="np-art-fallback" id="np-art-fallback">109</div>
+        </div>
+        <div class="np-lyrics-panel" id="np-lyrics-panel" hidden>
+          <div class="np-lyrics-head">
+            <span>Lời bài hát</span>
+            <button type="button" class="pill-btn" id="btn-lyrics-refresh">Tải lại</button>
+          </div>
+          <div class="np-lyrics-scroll" id="np-lyrics-scroll">
+            <p class="lyrics-empty">Chạm để tải lời bài hát đồng bộ...</p>
+          </div>
         </div>
       </div>
 
@@ -375,9 +493,10 @@
       </div>
 
       <div class="np-utility-bar">
+        <button type="button" class="np-chip-btn" id="btn-np-lyrics">Lời bài hát</button>
         <button type="button" class="np-chip-btn" id="btn-sleep-timer">Hẹn giờ: Tắt</button>
         <button type="button" class="np-chip-btn" id="btn-np-queue">Hàng đợi</button>
-        <button type="button" class="np-chip-btn" id="btn-speed-cycle">Tốc độ: 1.0x</button>
+        <button type="button" class="np-chip-btn" id="btn-speed-cycle">1.0x</button>
       </div>
     </div>
   </div>

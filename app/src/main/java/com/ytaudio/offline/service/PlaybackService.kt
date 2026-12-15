@@ -52,6 +52,7 @@ data class PlaybackSnapshot(
     val speed: Float = 1.0f,
     val sleepMode: String = "OFF",
     val sleepRemainingSec: Long = 0L,
+    val crossfadeSec: Int = 0,
     val lastError: String? = null
 )
 
@@ -63,6 +64,7 @@ class PlaybackService : MediaSessionService() {
     private var sleepTimerJob: Job? = null
     private var sleepEndOfTrack: Boolean = false
     private var tickerJob: Job? = null
+    private var crossfadeSec: Int = 0
     private var baseHeadroomVolume: Float = 1.0f
 
     private val prefs by lazy {
@@ -110,6 +112,7 @@ class PlaybackService : MediaSessionService() {
         val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.75f, 2.0f)
         val savedRepeat = prefs.getInt("repeat_mode", Player.REPEAT_MODE_ALL)
         val savedShuffle = prefs.getBoolean("smart_shuffle", false)
+        crossfadeSec = prefs.getInt("crossfade_sec", 0).coerceIn(0, 12)
 
         exo.setPlaybackSpeed(savedSpeed)
         exo.repeatMode = savedRepeat
@@ -210,13 +213,14 @@ class PlaybackService : MediaSessionService() {
             var ticks = 0
             while (true) {
                 if (exo.isPlaying || exo.playbackState == Player.STATE_READY) {
+                    applyCrossfadeEnvelope(exo)
                     emitSnapshot()
                     ticks++
-                    if (ticks % 10 == 0 && exo.isPlaying) {
+                    if (ticks % 12 == 0 && exo.isPlaying) {
                         saveLastPosition()
                     }
                 }
-                delay(450L)
+                delay(250L)
             }
         }
 
@@ -259,6 +263,37 @@ class PlaybackService : MediaSessionService() {
         exo.repeatMode = next
         prefs.edit().putInt("repeat_mode", next).apply()
         emitSnapshot()
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        crossfadeSec = seconds.coerceIn(0, 12)
+        prefs.edit().putInt("crossfade_sec", crossfadeSec).apply()
+        if (crossfadeSec == 0 && sleepTimerJob == null) {
+            player?.volume = baseHeadroomVolume
+        }
+        emitSnapshot()
+    }
+
+    private fun applyCrossfadeEnvelope(exo: ExoPlayer) {
+        if (sleepTimerJob != null) return
+        val fadeMs = crossfadeSec * 1000L
+        if (fadeMs <= 0L || !exo.isPlaying) {
+            if (exo.volume != baseHeadroomVolume) exo.volume = baseHeadroomVolume
+            return
+        }
+        val dur = exo.duration
+        val pos = exo.currentPosition
+        if (dur <= fadeMs * 2L || pos < 0L) {
+            exo.volume = baseHeadroomVolume
+            return
+        }
+        val remaining = dur - pos
+        val gain = when {
+            pos < fadeMs -> (pos.toFloat() / fadeMs.toFloat()).coerceIn(0.08f, 1.0f)
+            remaining < fadeMs -> (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0.08f, 1.0f)
+            else -> 1.0f
+        }
+        exo.volume = baseHeadroomVolume * gain
     }
 
     fun setSleepTimer(mode: String) {
@@ -326,7 +361,8 @@ class PlaybackService : MediaSessionService() {
             durationMs = exo.duration.coerceAtLeast(0L),
             smartShuffle = exo.shuffleModeEnabled,
             repeatMode = exo.repeatMode,
-            speed = exo.playbackParameters.speed
+            speed = exo.playbackParameters.speed,
+            crossfadeSec = crossfadeSec
         )
     }
 

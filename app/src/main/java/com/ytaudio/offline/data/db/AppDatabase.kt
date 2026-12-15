@@ -39,6 +39,12 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("UPDATE playlists SET title = :title WHERE id = :id")
+    suspend fun rename(id: String, title: String)
+
+    @Query("UPDATE playlists SET trackCount = :count WHERE id = :id")
+    suspend fun updateTrackCount(id: String, count: Int)
 }
 
 @Dao
@@ -98,9 +104,18 @@ interface TrackDao {
 
     @Query("SELECT * FROM tracks WHERE lastPlayedAt > 0 GROUP BY videoId ORDER BY lastPlayedAt DESC LIMIT :limit")
     suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity>
+
+    @Query("UPDATE tracks SET lyricsSynced = :synced, lyricsPlain = :plain WHERE videoId = :videoId")
+    suspend fun updateLyricsByVideoId(videoId: String, synced: String?, plain: String?)
+
+    @Query("DELETE FROM tracks WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM tracks WHERE playlistId = :playlistId")
+    suspend fun maxSortOrder(playlistId: String): Int
 }
 
-@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 2, exportSchema = false)
+@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 3, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
@@ -115,6 +130,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lyricsSynced TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lyricsPlain TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -124,7 +146,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "yt_offline_music.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

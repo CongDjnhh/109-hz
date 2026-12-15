@@ -5,9 +5,11 @@ import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.URI
 
 data class ResolvedTrack(
@@ -238,6 +240,32 @@ object YouTubeExtractor {
         selectBestAudioStream(info.audioStreams, qualityPref)
             ?: error("Không tìm thấy luồng âm thanh phù hợp cho video này.")
     }
+
+    suspend fun searchYouTube(query: String, limit: Int = 20): List<ResolvedTrack> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.isBlank()) return@withContext emptyList()
+            val qh = ServiceList.YouTube.searchQHFactory.fromQuery(clean)
+            val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
+            info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .filter { it.duration > 0L && !it.url.isNullOrBlank() }
+                .take(limit)
+                .mapNotNull { item ->
+                    val itemUrl = item.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val vid = extractVideoId(itemUrl) ?: return@mapNotNull null
+                    val thumb = item.thumbnails.lastOrNull()?.url
+                        ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                    ResolvedTrack(
+                        videoId = vid,
+                        url = "https://www.youtube.com/watch?v=$vid",
+                        title = item.name?.takeIf { it.isNotBlank() } ?: "Bài hát YouTube",
+                        artist = item.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
+                        durationSec = item.duration.coerceAtLeast(0L),
+                        thumbnailUrl = thumb
+                    )
+                }
+        }
 
     fun formatDuration(seconds: Long): String {
         if (seconds <= 0) return "--:--"

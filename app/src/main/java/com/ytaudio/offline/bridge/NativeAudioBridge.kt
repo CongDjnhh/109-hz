@@ -58,6 +58,13 @@ class NativeAudioBridge(
     private val isImporting = MutableStateFlow(false)
     private val toastMessage = MutableStateFlow<String?>(null)
     private val qualityPref = MutableStateFlow(repo.getQualityPref())
+    private val searchResults = MutableStateFlow<List<com.ytaudio.offline.data.network.ResolvedTrack>>(emptyList())
+    private val isSearching = MutableStateFlow(false)
+    private val lyricsLoading = MutableStateFlow(false)
+    private val ephemeralLyrics = MutableStateFlow<Pair<String, com.ytaudio.offline.data.network.LyricsResult>?>(null)
+
+    private var searchJob: Job? = null
+    private var lyricsJob: Job? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -133,6 +140,9 @@ class NativeAudioBridge(
 
     private fun observeStateForJs() {
         scope.launch {
+            val extraFlow = combine(searchResults, isSearching, lyricsLoading, ephemeralLyrics) { sr, searching, lyrLoad, ephLyr ->
+                listOf(sr, searching, lyrLoad, ephLyr)
+            }
             combine(
                 repo.observePlaylists(),
                 repo.observeAllTracks(),
@@ -143,7 +153,8 @@ class NativeAudioBridge(
                 ota.state,
                 isImporting,
                 toastMessage,
-                qualityPref
+                qualityPref,
+                extraFlow
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 val playlists = values[0] as List<PlaylistEntity>
@@ -157,6 +168,14 @@ class NativeAudioBridge(
                 val importing = values[7] as Boolean
                 val toast = values[8] as String?
                 val quality = values[9] as AudioQualityPref
+                @Suppress("UNCHECKED_CAST")
+                val extras = values[10] as List<Any?>
+                @Suppress("UNCHECKED_CAST")
+                val sr = extras[0] as List<com.ytaudio.offline.data.network.ResolvedTrack>
+                val searching = extras[1] as Boolean
+                val lyrLoad = extras[2] as Boolean
+                @Suppress("UNCHECKED_CAST")
+                val ephLyr = extras[3] as Pair<String, com.ytaudio.offline.data.network.LyricsResult>?
 
                 lastPlaylists = playlists
                 lastTracks = allTracks
@@ -168,7 +187,8 @@ class NativeAudioBridge(
                 }
 
                 buildStateJson(
-                    playlists, allTracks, selPlId, sync, playback, dsp, otaState, importing, toast, quality
+                    playlists, allTracks, selPlId, sync, playback, dsp, otaState, importing, toast, quality,
+                    sr, searching, lyrLoad, ephLyr
                 )
             }.collect { jsonStr ->
                 pushStateToWeb(jsonStr)
@@ -193,7 +213,11 @@ class NativeAudioBridge(
         otaState: OtaState,
         importing: Boolean,
         toast: String?,
-        quality: AudioQualityPref
+        quality: AudioQualityPref,
+        sr: List<com.ytaudio.offline.data.network.ResolvedTrack>,
+        searching: Boolean,
+        lyrLoad: Boolean,
+        ephLyr: Pair<String, com.ytaudio.offline.data.network.LyricsResult>?
     ): String {
         val activePlaylistId = selPlId?.takeIf { id -> playlists.any { it.id == id } }
             ?: playlists.firstOrNull()?.id
@@ -306,6 +330,76 @@ class NativeAudioBridge(
                 .put("speed", playback.speed.toDouble())
                 .put("sleepMode", playback.sleepMode)
                 .put("sleepRemainingSec", playback.sleepRemainingSec)
+                .put("crossfadeSec", playback.crossfadeSec)
+        )
+
+        // Synced/Plain lyrics for currently playing track
+        val activeSynced = currentTrackEntity?.lyricsSynced
+            ?: ephLyr?.takeIf { it.first == playback.trackId }?.second?.syncedLyrics
+        val activePlain = currentTrackEntity?.lyricsPlain
+            ?: ephLyr?.takeIf { it.first == playback.trackId }?.second?.plainLyrics
+        root.put(
+            "lyrics",
+            JSONObject()
+                .put("trackId", playback.trackId ?: JSONObject.NULL)
+                .put("isLoading", lyrLoad)
+                .put("synced", activeSynced ?: JSONObject.NULL)
+                .put("plain", activePlain ?: JSONObject.NULL)
+        )
+
+        // Online search results
+        root.put("isSearching", searching)
+        val searchArr = JSONArray()
+        sr.forEach { item ->
+            val cachedMatch = allTracks.firstOrNull { it.videoId == item.videoId && it.cacheState == CacheState.CACHED }
+            searchArr.put(
+                JSONObject()
+                    .put("videoId", item.videoId)
+                    .put("title", item.title)
+                    .put("artist", item.artist)
+                    .put("durationSec", item.durationSec)
+                    .put("durationText", YouTubeExtractor.formatDuration(item.durationSec))
+                    .put("thumbnail", item.thumbnailUrl ?: JSONObject.NULL)
+                    .put("isCached", cachedMatch != null)
+            )
+        }
+        root.put("searchResults", searchArr)
+
+        // 109 Hz Wrapped listening stats
+        val uniqueTracks = allTracks.distinctBy { it.videoId }
+        val totalPlays = uniqueTracks.sumOf { it.playCount }
+        val totalMinutes = uniqueTracks.sumOf { (it.playCount.toLong() * it.durationSec) } / 60L
+        val topArtistsArr = JSONArray()
+        uniqueTracks
+            .filter { it.playCount > 0 || it.isFavorite }
+            .groupBy { it.artist.ifBlank { "YouTube" } }
+            .map { (artist, list) -> Triple(artist, list.sumOf { it.playCount }, list.firstOrNull()?.let { thumbUrlFor(it) }) }
+            .sortedByDescending { it.second }
+            .take(6)
+            .forEach { (artist, plays, thumb) ->
+                topArtistsArr.put(
+                    JSONObject()
+                        .put("artist", artist)
+                        .put("plays", plays)
+                        .put("thumbnail", thumb ?: JSONObject.NULL)
+                )
+            }
+        val topTracksArr = JSONArray()
+        uniqueTracks
+            .filter { it.playCount > 0 }
+            .sortedByDescending { it.playCount }
+            .take(5)
+            .forEach { tr -> topTracksArr.put(trackToJson(tr)) }
+        root.put(
+            "stats",
+            JSONObject()
+                .put("totalPlays", totalPlays)
+                .put("totalMinutes", totalMinutes)
+                .put("cachedCount", uniqueTracks.count { it.cacheState == CacheState.CACHED })
+                .put("totalUniqueTracks", uniqueTracks.size)
+                .put("favoriteCount", uniqueTracks.count { it.isFavorite })
+                .put("topArtists", topArtistsArr)
+                .put("topTracks", topTracksArr)
         )
 
         val bandsArr = JSONArray()
@@ -386,7 +480,11 @@ class NativeAudioBridge(
                     ota.state.value,
                     isImporting.value,
                     toastMessage.value,
-                    qualityPref.value
+                    qualityPref.value,
+                    searchResults.value,
+                    isSearching.value,
+                    lyricsLoading.value,
+                    ephemeralLyrics.value
                 )
             )
         }
@@ -850,6 +948,195 @@ class NativeAudioBridge(
     fun resetUiToBundled() {
         ota.resetToBundled()
         onReloadWebUi()
+    }
+
+    @JavascriptInterface
+    fun setCrossfadeSeconds(seconds: Int) {
+        scope.launch {
+            PlaybackService.activeInstance?.setCrossfadeSeconds(seconds)
+            toastMessage.value = if (seconds > 0) "Crossfade chuyển bài: ${seconds}s" else "Đã tắt Crossfade."
+        }
+    }
+
+    @JavascriptInterface
+    fun searchOnline(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            searchResults.value = emptyList()
+            return
+        }
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            isSearching.value = true
+            try {
+                val results = YouTubeExtractor.searchYouTube(clean, 20)
+                searchResults.value = results
+                if (results.isEmpty()) {
+                    toastMessage.value = "Không tìm thấy bài hát phù hợp cho \"$clean\"."
+                }
+            } catch (t: Throwable) {
+                toastMessage.value = "Lỗi tìm kiếm: ${t.message ?: "Không thể kết nối"}"
+            } finally {
+                isSearching.value = false
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun clearSearchResults() {
+        searchJob?.cancel()
+        searchResults.value = emptyList()
+        isSearching.value = false
+    }
+
+    @JavascriptInterface
+    fun playOnlineSearchResult(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?
+    ) {
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val cached = lastTracks.firstOrNull { it.videoId == videoId && isPlayableLocalTrack(it) }
+            if (cached != null) {
+                ctrl.setMediaItem(buildLocalMediaItem(cached))
+                ctrl.prepare()
+                ctrl.play()
+                return@launch
+            }
+            toastMessage.value = "Đang phát \"$title\"..."
+            try {
+                val stream = YouTubeExtractor.fetchBestAudioStream(
+                    "https://www.youtube.com/watch?v=$videoId",
+                    repo.getQualityPref()
+                )
+                val tempTrack = TrackEntity(
+                    id = "online_$videoId",
+                    playlistId = "online_search",
+                    videoId = videoId,
+                    sourceUrl = "https://www.youtube.com/watch?v=$videoId",
+                    title = title,
+                    artist = artist,
+                    durationSec = durationSec,
+                    thumbnailUrl = thumbnailUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                )
+                ctrl.setMediaItem(
+                    buildStreamMediaItem(tempTrack, stream.streamUrl, "${stream.codecInfo} · ${stream.bitrateKbps} KBPS")
+                )
+                ctrl.prepare()
+                ctrl.play()
+            } catch (t: Throwable) {
+                toastMessage.value = "Không thể phát bài: ${t.message ?: "Lỗi luồng"}"
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun saveOnlineTrack(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?,
+        targetPlaylistId: String?,
+        downloadNow: Boolean
+    ) {
+        scope.launch {
+            try {
+                val saved = repo.saveOnlineTrackToPlaylist(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    durationSec = durationSec,
+                    thumbnailUrl = thumbnailUrl,
+                    targetPlaylistId = targetPlaylistId
+                )
+                haptic("confirm")
+                if (downloadNow && saved.cacheState != CacheState.CACHED) {
+                    toastMessage.value = "Đã lưu \"$title\" — đang tải Offline..."
+                    OfflineSyncService.startSync(app, saved.playlistId)
+                } else {
+                    toastMessage.value = "Đã thêm \"$title\" vào playlist."
+                }
+            } catch (t: Throwable) {
+                toastMessage.value = "Không thể lưu bài hát: ${t.message}"
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun createPlaylist(title: String) {
+        scope.launch {
+            val pl = repo.createCustomPlaylist(title)
+            selectedPlaylistId.value = pl.id
+            haptic("confirm")
+            toastMessage.value = "Đã tạo playlist \"${pl.title}\"."
+        }
+    }
+
+    @JavascriptInterface
+    fun renamePlaylist(playlistId: String, newTitle: String) {
+        scope.launch {
+            repo.renamePlaylist(playlistId, newTitle)
+            toastMessage.value = "Đã đổi tên playlist thành \"${newTitle.trim()}\"."
+        }
+    }
+
+    @JavascriptInterface
+    fun addTrackToPlaylist(trackId: String, targetPlaylistId: String) {
+        scope.launch {
+            val added = repo.addTrackToPlaylist(trackId, targetPlaylistId)
+            haptic("confirm")
+            toastMessage.value = if (added) "Đã thêm bài vào playlist." else "Bài hát đã có trong playlist này."
+        }
+    }
+
+    @JavascriptInterface
+    fun removeTrackFromPlaylist(trackId: String) {
+        scope.launch {
+            repo.removeTrackFromPlaylist(trackId)
+            toastMessage.value = "Đã xóa bài khỏi playlist."
+        }
+    }
+
+    @JavascriptInterface
+    fun fetchLyrics(trackId: String) {
+        lyricsJob?.cancel()
+        lyricsJob = scope.launch {
+            lyricsLoading.value = true
+            try {
+                val stored = repo.fetchAndSaveLyrics(trackId)
+                if (stored != null) return@launch
+
+                // Fallback for online-streamed tracks not yet saved to Room
+                val snap = PlaybackService.snapshot.value
+                if (snap.trackId == trackId && snap.title.isNotBlank()) {
+                    val res = com.ytaudio.offline.data.network.LyricsClient.fetchLyrics(
+                        rawTitle = snap.title,
+                        rawArtist = snap.artist,
+                        durationSec = snap.durationMs / 1000L
+                    )
+                    if (res != null) {
+                        ephemeralLyrics.value = trackId to res
+                    } else {
+                        toastMessage.value = "Chưa tìm thấy lời bài hát này trên LRCLIB."
+                    }
+                } else {
+                    toastMessage.value = "Chưa tìm thấy lời bài hát này trên LRCLIB."
+                }
+            } catch (_: Throwable) {
+                toastMessage.value = "Không thể tải lời bài hát lúc này."
+            } finally {
+                lyricsLoading.value = false
+            }
+        }
     }
 
     private fun buildLocalMediaItem(track: TrackEntity): MediaItem {

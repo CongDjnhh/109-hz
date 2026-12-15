@@ -142,9 +142,11 @@ class PlaybackAndManifestRobolectricTest {
             service.applySmartShuffle(true)
             service.cycleRepeatMode()
             service.setSleepTimer("END_OF_TRACK")
+            service.setCrossfadeSeconds(5)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(1.25f, PlaybackService.snapshot.value.speed, 0.01f)
             assertEquals("END_OF_TRACK", PlaybackService.snapshot.value.sleepMode)
+            assertEquals(5, PlaybackService.snapshot.value.crossfadeSec)
 
             player.moveMediaItem(0, 0)
             player.pause()
@@ -189,7 +191,7 @@ class PlaybackAndManifestRobolectricTest {
         FrameworkSQLiteOpenHelperFactory().create(v1Config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
@@ -201,6 +203,7 @@ class PlaybackAndManifestRobolectricTest {
                 assertEquals("Elegie", tracks[0].title)
                 assertFalse(tracks[0].isFavorite)
                 assertEquals(0L, tracks[0].lastPlayedAt)
+                assertNull(tracks[0].lyricsSynced)
 
                 val favResult = repo.toggleFavorite("pl1__v1")
                 assertTrue(favResult)
@@ -211,6 +214,17 @@ class PlaybackAndManifestRobolectricTest {
                 assertEquals(1, hist.size)
                 assertEquals(1, hist[0].playCount)
                 assertTrue(hist[0].lastPlayedAt > 0L)
+
+                val customPl = repo.createCustomPlaylist("Chill Đêm")
+                assertTrue(repo.addTrackToPlaylist("pl1__v1", customPl.id))
+                assertEquals(1, repo.getTracksForPlaylist(customPl.id).size)
+
+                val (cleanTitle, cleanArtist) = com.ytaudio.offline.data.network.LyricsClient.cleanTrackQuery(
+                    "MCK - Chìm Sâu (Official MV) [4K]",
+                    "MCK - Topic"
+                )
+                assertEquals("Chìm Sâu", cleanTitle)
+                assertEquals("MCK", cleanArtist)
             }
         } finally {
             migratedDb.close()
