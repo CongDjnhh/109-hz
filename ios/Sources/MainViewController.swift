@@ -1,0 +1,283 @@
+import UIKit
+import WebKit
+
+final class LocalAssetsSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let ota: OtaUpdater
+
+    init(ota: OtaUpdater) {
+        self.ota = ota
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(NSError(domain: "109Hz", code: 400))
+            return
+        }
+
+        let host = url.host ?? ""
+        let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var fileUrl: URL?
+
+        if host == "thumbs" {
+            fileUrl = AppPaths.thumbCacheDir.appendingPathComponent(rawPath)
+        } else {
+            let targetName = rawPath.isEmpty ? "index.html" : rawPath
+            if ota.isCustomBundleActive {
+                let candidate = AppPaths.otaUiDir.appendingPathComponent(targetName)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    fileUrl = candidate
+                }
+            }
+            if fileUrl == nil, let bundleUi = Bundle.main.resourceURL?.appendingPathComponent("ui") {
+                fileUrl = bundleUi.appendingPathComponent(targetName)
+            }
+        }
+
+        guard let resolved = fileUrl, let data = try? Data(contentsOf: resolved) else {
+            urlSchemeTask.didFailWithError(NSError(domain: "109Hz", code: 404))
+            return
+        }
+
+        let mime = mimeType(for: resolved.pathExtension.lowercased())
+        let response = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: "utf-8")
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+    private func mimeType(for ext: String) -> String {
+        switch ext {
+        case "html": return "text/html"
+        case "css": return "text/css"
+        case "js": return "application/javascript"
+        case "json": return "application/json"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
+    private let library = LibraryManager()
+    private var webView: WKWebView!
+    private var isLightStatusBar = false
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        isLightStatusBar ? .darkContent : .lightContent
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0)
+
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.setURLSchemeHandler(LocalAssetsSchemeHandler(ota: library.ota), forURLScheme: "appassets")
+
+        let contentController = WKUserContentController()
+        contentController.add(self, name: "nativeAudio")
+        contentController.addUserScript(WKUserScript(
+            source: Self.bridgeShimScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        config.userContentController = contentController
+
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.isOpaque = false
+        webView.backgroundColor = view.backgroundColor
+        webView.scrollView.backgroundColor = view.backgroundColor
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.navigationDelegate = self
+        view.addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+
+        library.onStateChanged = { [weak self] in
+            self?.pushStateToWeb()
+        }
+        library.onReloadWebView = { [weak self] in
+            self?.loadAppUi()
+        }
+
+        loadAppUi()
+    }
+
+    private func loadAppUi() {
+        if let url = URL(string: "appassets://ui/index.html") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pushStateToWeb()
+    }
+
+    private func pushStateToWeb() {
+        let jsonStr = library.buildStateJson()
+        guard let quotedData = try? JSONSerialization.data(withJSONObject: [jsonStr]),
+              let quotedArr = String(data: quotedData, encoding: .utf8) else { return }
+        let js = "window.__onNativeState && window.__onNativeState(JSON.parse(\(quotedArr)[0]));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "nativeAudio",
+              let body = message.body as? [String: Any],
+              let method = body["method"] as? String else { return }
+        let args = (body["args"] as? [Any]) ?? []
+
+        switch method {
+        case "requestState": pushStateToWeb()
+        case "clearToast": library.setToast(nil)
+        case "selectPlaylist":
+            if let id = args.first as? String { library.selectPlaylist(id) }
+        case "importLink":
+            if let url = args.first as? String { library.importLink(url) }
+        case "syncPlaylist":
+            if let id = args.first as? String { library.syncPlaylist(playlistId: id) }
+        case "pauseSync": library.pauseSync()
+        case "resumeSync": library.resumeSync(playlistId: args.first as? String)
+        case "deletePlaylist":
+            if let id = args.first as? String { library.deletePlaylist(id) }
+        case "recacheTrack":
+            if let id = args.first as? String { library.recacheTrack(id) }
+        case "removeTrackCache":
+            if let id = args.first as? String { library.removeTrackCache(id) }
+        case "playTrack":
+            if let tid = args[safe: 0] as? String, let pid = args[safe: 1] as? String {
+                library.playTrack(trackId: tid, playlistId: pid)
+            }
+        case "playAll":
+            if let pid = args[safe: 0] as? String {
+                let shuffle = (args[safe: 1] as? Bool) ?? false
+                library.playAll(playlistId: pid, useSmartShuffle: shuffle)
+            }
+        case "playNextInQueue":
+            if let tid = args.first as? String { library.playNextInQueue(tid) }
+        case "togglePlayPause": library.player.togglePlayPause()
+        case "skipNext": library.player.skipNext()
+        case "skipPrevious": library.player.skipPrevious()
+        case "seekTo":
+            if let num = args.first as? NSNumber { library.player.seekTo(positionMs: num.int64Value) }
+        case "toggleSmartShuffle": library.player.toggleSmartShuffle()
+        case "toggleFavorite":
+            if let tid = args.first as? String { library.toggleFavorite(tid) }
+        case "playCollection":
+            if let kind = args[safe: 0] as? String {
+                let startId = args[safe: 1] as? String
+                let shuffle = (args[safe: 2] as? Bool) ?? false
+                library.playCollection(kind: kind, startTrackId: startId, useSmartShuffle: shuffle)
+            }
+        case "jumpToQueueIndex":
+            if let idx = args.first as? NSNumber { library.player.jumpToQueueIndex(idx.intValue) }
+        case "removeFromQueue":
+            if let idx = args.first as? NSNumber { library.player.removeFromQueue(idx.intValue) }
+        case "moveQueueItem":
+            if let f = args[safe: 0] as? NSNumber, let t = args[safe: 1] as? NSNumber {
+                library.player.moveQueueItem(from: f.intValue, to: t.intValue)
+            }
+        case "clearUpcomingQueue": library.player.clearUpcomingQueue()
+        case "haptic":
+            let kind = (args.first as? String) ?? "light"
+            triggerHaptic(kind)
+        case "setSystemTheme":
+            if let hex = args[safe: 0] as? String {
+                let isLight = (args[safe: 1] as? Bool) ?? false
+                applySystemTheme(hex: hex, isLight: isLight)
+            }
+        case "cycleRepeatMode": library.player.cycleRepeatMode()
+        case "setPlaybackSpeed":
+            if let sp = args.first as? NSNumber { library.player.setPlaybackSpeed(sp.floatValue) }
+        case "setSleepTimer":
+            if let mode = args.first as? String { library.player.setSleepTimer(mode: mode) }
+        case "setAudioQuality":
+            if let pref = args.first as? String { library.setAudioQuality(pref) }
+        case "setOtaUrl":
+            if let url = args.first as? String { library.setOtaUrl(url) }
+        case "checkAndApplyOta": library.checkAndApplyOta()
+        case "resetUiToBundled": library.resetUiToBundled()
+        default:
+            break
+        }
+    }
+
+    private func triggerHaptic(_ kind: String) {
+        switch kind {
+        case "confirm":
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "heavy":
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        default:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func applySystemTheme(hex: String, isLight: Bool) {
+        isLightStatusBar = isLight
+        if let color = UIColor(hexString: hex) {
+            view.backgroundColor = color
+            webView.backgroundColor = color
+            webView.scrollView.backgroundColor = color
+        }
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private static let bridgeShimScript = """
+    (function() {
+      const methods = [
+        'requestState','clearToast','selectPlaylist','importLink','syncPlaylist','pauseSync','resumeSync',
+        'deletePlaylist','recacheTrack','removeTrackCache','playTrack','playAll','playNextInQueue',
+        'togglePlayPause','skipNext','skipPrevious','seekTo','toggleSmartShuffle','toggleFavorite',
+        'playCollection','jumpToQueueIndex','removeFromQueue','moveQueueItem','clearUpcomingQueue',
+        'haptic','setSystemTheme','cycleRepeatMode','setPlaybackSpeed','setSleepTimer','setDspEnabled',
+        'applyEqPreset','setEqBand','setBassBoost','setLoudnessGain','setAudioQuality','setOtaUrl',
+        'checkAndApplyOta','resetUiToBundled'
+      ];
+      const bridge = {};
+      methods.forEach(function(m) {
+        bridge[m] = function() {
+          window.webkit.messageHandlers.nativeAudio.postMessage({
+            method: m,
+            args: Array.prototype.slice.call(arguments)
+          });
+        };
+      });
+      window.NativeAudio = bridge;
+    })();
+    """
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+private extension UIColor {
+    convenience init?(hexString: String) {
+        var hex = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        guard hex.count == 6, let val = UInt64(hex, radix: 16) else { return nil }
+        self.init(
+            red: CGFloat((val >> 16) & 0xFF) / 255.0,
+            green: CGFloat((val >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(val & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+}

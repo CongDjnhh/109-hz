@@ -1,0 +1,622 @@
+import Foundation
+
+final class LibraryManager {
+    var onStateChanged: (() -> Void)?
+    var onReloadWebView: (() -> Void)?
+
+    let player = AudioPlayerEngine()
+    let ota = OtaUpdater()
+
+    private(set) var store: LibraryStoreData = LibraryStoreData()
+    private(set) var activePlaylistId: String? = nil
+    private(set) var isImporting: Bool = false
+    private(set) var toast: String? = nil
+    private(set) var sync = SyncStatus()
+    private(set) var dsp = DspState()
+    private(set) var otaState = OtaState()
+
+    private var syncTask: Task<Void, Never>? = nil
+
+    init() {
+        loadStore()
+        otaState.manifestUrl = store.otaManifestUrl
+        otaState.activeVersion = ota.activeVersion
+        otaState.isCustomBundleActive = ota.isCustomBundleActive
+        activePlaylistId = store.playlists.first?.id
+        player.setQuality(store.audioQuality)
+
+        player.onStateChanged = { [weak self] in
+            self?.onStateChanged?()
+        }
+        player.onTrackPlayed = { [weak self] trackId in
+            self?.recordTrackPlayed(trackId: trackId)
+        }
+        player.onToast = { [weak self] msg in
+            self?.setToast(msg)
+        }
+    }
+
+    private func loadStore() {
+        guard let data = try? Data(contentsOf: AppPaths.libraryFile),
+              let decoded = try? JSONDecoder().decode(LibraryStoreData.self, from: data) else {
+            return
+        }
+        store = decoded
+    }
+
+    private func saveStore() {
+        if let data = try? JSONEncoder().encode(store) {
+            try? data.write(to: AppPaths.libraryFile, options: .atomic)
+        }
+    }
+
+    func setToast(_ msg: String?) {
+        toast = msg
+        onStateChanged?()
+    }
+
+    func selectPlaylist(_ id: String) {
+        activePlaylistId = id
+        onStateChanged?()
+    }
+
+    func totalCacheBytes() -> Int64 {
+        let fm = FileManager.default
+        var total: Int64 = 0
+        for dir in [AppPaths.audioCacheDir, AppPaths.thumbCacheDir] {
+            if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                for f in files {
+                    if let sz = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        total += Int64(sz)
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    func importLink(_ rawUrl: String) {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            setToast("Vui lòng dán link YouTube hợp lệ.")
+            return
+        }
+        isImporting = true
+        onStateChanged?()
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                if let listId = YouTubeClient.shared.extractPlaylistId(from: trimmed) {
+                    let parsed = try await YouTubeClient.shared.fetchPlaylist(playlistId: listId)
+                    await MainActor.run {
+                        self.mergePlaylist(parsed: parsed, sourceUrl: trimmed)
+                        self.isImporting = false
+                        self.setToast("Đã thêm playlist \"\(parsed.title)\" (\(parsed.tracks.count) bài). Đang tải offline...")
+                        self.syncPlaylist(playlistId: parsed.playlistId)
+                    }
+                } else if let videoId = YouTubeClient.shared.extractVideoId(from: trimmed) {
+                    let resolved = try await YouTubeClient.shared.resolveAudioStream(videoId: videoId, quality: self.store.audioQuality)
+                    let singlePlId = "single_tracks"
+                    await MainActor.run {
+                        if !self.store.playlists.contains(where: { $0.id == singlePlId }) {
+                            self.store.playlists.insert(
+                                PlaylistItem(
+                                    id: singlePlId,
+                                    title: "Nhạc lẻ đã lưu",
+                                    uploader: "109 Hz",
+                                    sourceUrl: trimmed,
+                                    thumbnailUrl: resolved.thumbnailUrl,
+                                    createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+                                ),
+                                at: 0
+                            )
+                        }
+                        let tid = "\(singlePlId)_\(videoId)"
+                        if !self.store.tracks.contains(where: { $0.id == tid }) {
+                            self.store.tracks.insert(
+                                TrackItem(
+                                    id: tid,
+                                    playlistId: singlePlId,
+                                    videoId: videoId,
+                                    title: resolved.title,
+                                    artist: resolved.artist,
+                                    durationSec: resolved.durationSec,
+                                    thumbnailUrl: resolved.thumbnailUrl,
+                                    localThumbFile: nil,
+                                    localAudioFile: nil,
+                                    codecInfo: resolved.codec,
+                                    bitrateKbps: resolved.bitrateKbps,
+                                    fileSizeBytes: resolved.contentLength,
+                                    cacheProgress: 0,
+                                    cacheState: .QUEUED,
+                                    isFavorite: false,
+                                    lastPlayedAt: 0,
+                                    playCount: 0,
+                                    errorMessage: nil
+                                ),
+                                at: 0
+                            )
+                        }
+                        self.activePlaylistId = singlePlId
+                        self.saveStore()
+                        self.isImporting = false
+                        self.setToast("Đã thêm \"\(resolved.title)\". Đang lưu offline...")
+                        self.syncPlaylist(playlistId: singlePlId)
+                    }
+                } else {
+                    await MainActor.run {
+                        self.isImporting = false
+                        self.setToast("Không nhận diện được link YouTube.")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isImporting = false
+                    self.setToast("Lỗi nhập link: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func mergePlaylist(parsed: ParsedPlaylistResult, sourceUrl: String) {
+        if let idx = store.playlists.firstIndex(where: { $0.id == parsed.playlistId }) {
+            store.playlists[idx].title = parsed.title
+            store.playlists[idx].uploader = parsed.uploader
+            store.playlists[idx].thumbnailUrl = parsed.thumbnailUrl
+        } else {
+            store.playlists.insert(
+                PlaylistItem(
+                    id: parsed.playlistId,
+                    title: parsed.title,
+                    uploader: parsed.uploader,
+                    sourceUrl: sourceUrl,
+                    thumbnailUrl: parsed.thumbnailUrl,
+                    createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+                ),
+                at: 0
+            )
+        }
+
+        for item in parsed.tracks {
+            let tid = "\(parsed.playlistId)_\(item.videoId)"
+            if !store.tracks.contains(where: { $0.id == tid }) {
+                store.tracks.append(
+                    TrackItem(
+                        id: tid,
+                        playlistId: parsed.playlistId,
+                        videoId: item.videoId,
+                        title: item.title,
+                        artist: item.artist,
+                        durationSec: item.durationSec,
+                        thumbnailUrl: item.thumbnailUrl,
+                        localThumbFile: nil,
+                        localAudioFile: nil,
+                        codecInfo: "",
+                        bitrateKbps: 0,
+                        fileSizeBytes: 0,
+                        cacheProgress: 0,
+                        cacheState: .QUEUED,
+                        isFavorite: false,
+                        lastPlayedAt: 0,
+                        playCount: 0,
+                        errorMessage: nil
+                    )
+                )
+            }
+        }
+        activePlaylistId = parsed.playlistId
+        saveStore()
+    }
+
+    func syncPlaylist(playlistId: String) {
+        syncTask?.cancel()
+        sync.isRunning = true
+        sync.isPaused = false
+        sync.playlistId = playlistId
+        onStateChanged?()
+
+        syncTask = Task { [weak self] in
+            guard let self = self else { return }
+            let targets = await MainActor.run {
+                self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState != .CACHED }
+            }
+            let total = await MainActor.run {
+                self.store.tracks.filter { $0.playlistId == playlistId }.count
+            }
+
+            for track in targets {
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
+                    self.sync.completedCount = done
+                    self.sync.totalCount = total
+                    self.sync.currentTitle = track.title
+                    self.updateTrack(id: track.id) { t in
+                        t.cacheState = .DOWNLOADING
+                        t.cacheProgress = 10
+                        t.errorMessage = nil
+                    }
+                }
+                await self.downloadSingleTrack(trackId: track.id)
+            }
+
+            await MainActor.run {
+                let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
+                self.sync.completedCount = done
+                self.sync.totalCount = total
+                self.sync.isRunning = false
+                self.sync.currentTitle = ""
+                if !Task.isCancelled {
+                    self.setToast("Đã lưu offline \(done)/\(total) bài hát.")
+                } else {
+                    self.onStateChanged?()
+                }
+            }
+        }
+    }
+
+    func pauseSync() {
+        syncTask?.cancel()
+        sync.isRunning = false
+        sync.isPaused = true
+        onStateChanged?()
+    }
+
+    func resumeSync(playlistId: String?) {
+        if let pid = playlistId ?? sync.playlistId ?? activePlaylistId {
+            syncPlaylist(playlistId: pid)
+        }
+    }
+
+    private func downloadSingleTrack(trackId: String) async {
+        guard let track = await MainActor.run(body: { self.store.tracks.first(where: { $0.id == trackId }) }) else {
+            return
+        }
+        do {
+            let quality = await MainActor.run { self.store.audioQuality }
+            let resolved = try await YouTubeClient.shared.resolveAudioStream(videoId: track.videoId, quality: quality)
+
+            await MainActor.run {
+                self.updateTrack(id: trackId) { t in
+                    t.cacheProgress = 35
+                    t.codecInfo = resolved.codec
+                    t.bitrateKbps = resolved.bitrateKbps
+                    if t.durationSec == 0 { t.durationSec = resolved.durationSec }
+                }
+            }
+
+            var req = URLRequest(url: resolved.url)
+            req.timeoutInterval = 120
+            let (tmpUrl, resp) = try await URLSession.shared.download(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                throw YouTubeError.networkError("Tải file thất bại")
+            }
+
+            let fileName = "\(track.videoId).m4a"
+            let dstUrl = AppPaths.audioCacheDir.appendingPathComponent(fileName)
+            try? FileManager.default.removeItem(at: dstUrl)
+            try FileManager.default.moveItem(at: tmpUrl, to: dstUrl)
+
+            let size = (try? FileManager.default.attributesOfItem(atPath: dstUrl.path)[.size] as? Int64) ?? 0
+            guard size >= 1024 else {
+                try? FileManager.default.removeItem(at: dstUrl)
+                throw YouTubeError.networkError("File âm thanh bị lỗi hoặc quá nhỏ.")
+            }
+
+            var thumbFile: String? = nil
+            if let thumbStr = track.thumbnailUrl ?? resolved.thumbnailUrl, let tUrl = URL(string: thumbStr) {
+                if let (tData, _) = try? await URLSession.shared.data(from: tUrl), tData.count > 256 {
+                    let tf = "\(track.videoId).jpg"
+                    let tDst = AppPaths.thumbCacheDir.appendingPathComponent(tf)
+                    try? tData.write(to: tDst, options: .atomic)
+                    thumbFile = tf
+                }
+            }
+
+            await MainActor.run {
+                self.updateTrack(id: trackId) { t in
+                    t.localAudioFile = fileName
+                    t.localThumbFile = thumbFile ?? t.localThumbFile
+                    t.fileSizeBytes = size
+                    t.cacheProgress = 100
+                    t.cacheState = .CACHED
+                    t.errorMessage = nil
+                }
+                if let updated = self.store.tracks.first(where: { $0.id == trackId }) {
+                    self.player.updateTrackMetadata(updated)
+                }
+            }
+        } catch {
+            await MainActor.run {
+                self.updateTrack(id: trackId) { t in
+                    t.cacheState = .FAILED
+                    t.cacheProgress = 0
+                    t.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func updateTrack(id: String, _ mutate: (inout TrackItem) -> Void) {
+        if let idx = store.tracks.firstIndex(where: { $0.id == id }) {
+            mutate(&store.tracks[idx])
+            saveStore()
+            onStateChanged?()
+        }
+    }
+
+    func recacheTrack(_ trackId: String) {
+        Task {
+            await downloadSingleTrack(trackId: trackId)
+        }
+    }
+
+    func removeTrackCache(_ trackId: String) {
+        if let idx = store.tracks.firstIndex(where: { $0.id == trackId }) {
+            if let file = store.tracks[idx].localAudioFile {
+                try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(file))
+            }
+            store.tracks[idx].localAudioFile = nil
+            store.tracks[idx].fileSizeBytes = 0
+            store.tracks[idx].cacheProgress = 0
+            store.tracks[idx].cacheState = .NOT_CACHED
+            saveStore()
+            setToast("Đã xóa file offline của bài hát.")
+        }
+    }
+
+    func deletePlaylist(_ playlistId: String) {
+        let toRemove = store.tracks.filter { $0.playlistId == playlistId }
+        for tr in toRemove {
+            if let f = tr.localAudioFile {
+                try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(f))
+            }
+        }
+        store.tracks.removeAll { $0.playlistId == playlistId }
+        store.playlists.removeAll { $0.id == playlistId }
+        if activePlaylistId == playlistId {
+            activePlaylistId = store.playlists.first?.id
+        }
+        saveStore()
+        setToast("Đã xóa playlist và bộ nhớ đệm.")
+    }
+
+    func toggleFavorite(_ trackId: String) {
+        guard let target = store.tracks.first(where: { $0.id == trackId }) else { return }
+        let nextVal = !target.isFavorite
+        for i in 0..<store.tracks.count where store.tracks[i].videoId == target.videoId {
+            store.tracks[i].isFavorite = nextVal
+        }
+        saveStore()
+        setToast(nextVal ? "Đã thêm vào Yêu thích." : "Đã bỏ khỏi Yêu thích.")
+    }
+
+    func recordTrackPlayed(trackId: String) {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if let idx = store.tracks.firstIndex(where: { $0.id == trackId }) {
+            store.tracks[idx].lastPlayedAt = now
+            store.tracks[idx].playCount += 1
+            saveStore()
+            onStateChanged?()
+        }
+    }
+
+    func playTrack(trackId: String, playlistId: String) {
+        let list = store.tracks.filter { $0.playlistId == playlistId }
+        guard let idx = list.firstIndex(where: { $0.id == trackId }) else { return }
+        player.setQueueAndPlay(tracks: list, startIndex: idx, shuffle: false)
+    }
+
+    func playAll(playlistId: String, useSmartShuffle: Bool) {
+        let list = store.tracks.filter { $0.playlistId == playlistId }
+        guard !list.isEmpty else {
+            setToast("Playlist chưa có bài hát nào.")
+            return
+        }
+        player.setQueueAndPlay(tracks: list, startIndex: 0, shuffle: useSmartShuffle)
+    }
+
+    func playCollection(kind: String, startTrackId: String?, useSmartShuffle: Bool) {
+        let list: [TrackItem]
+        if kind == "favorites" {
+            list = store.tracks.filter { $0.isFavorite }
+        } else {
+            list = store.tracks.filter { $0.lastPlayedAt > 0 }.sorted { $0.lastPlayedAt > $1.lastPlayedAt }
+        }
+        guard !list.isEmpty else {
+            setToast("Danh sách này chưa có bài hát nào.")
+            return
+        }
+        let startIdx = startTrackId.flatMap { id in list.firstIndex(where: { $0.id == id }) } ?? 0
+        player.setQueueAndPlay(tracks: list, startIndex: startIdx, shuffle: useSmartShuffle)
+    }
+
+    func playNextInQueue(_ trackId: String) {
+        guard let track = store.tracks.first(where: { $0.id == trackId }) else { return }
+        player.insertPlayNext(track)
+        setToast("Đã thêm vào phát tiếp theo.")
+    }
+
+    func setAudioQuality(_ prefName: String) {
+        if let q = AudioQualityPref(rawValue: prefName) {
+            store.audioQuality = q
+            player.setQuality(q)
+            saveStore()
+            setToast("Đã đổi chất lượng tải nhạc: \(prefName)")
+        }
+    }
+
+    func setOtaUrl(_ url: String) {
+        store.otaManifestUrl = url
+        otaState.manifestUrl = url
+        saveStore()
+        onStateChanged?()
+    }
+
+    func checkAndApplyOta() {
+        otaState.isChecking = true
+        otaState.lastStatus = "Đang kiểm tra bản cập nhật giao diện..."
+        onStateChanged?()
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            let res = await self.ota.checkAndApply(manifestUrlStr: self.otaState.manifestUrl)
+            await MainActor.run {
+                self.otaState.isChecking = false
+                self.otaState.activeVersion = self.ota.activeVersion
+                self.otaState.isCustomBundleActive = self.ota.isCustomBundleActive
+                self.otaState.availableVersion = res.version
+                self.otaState.availableNotes = res.notes
+                self.otaState.lastStatus = res.status
+                self.setToast(res.status)
+                if res.updated {
+                    self.onReloadWebView?()
+                }
+            }
+        }
+    }
+
+    func resetUiToBundled() {
+        ota.resetToBundled()
+        otaState.activeVersion = ota.activeVersion
+        otaState.isCustomBundleActive = false
+        otaState.lastStatus = "Đã khôi phục giao diện gốc \(ota.activeVersion)."
+        setToast(otaState.lastStatus)
+        onReloadWebView?()
+    }
+
+    func thumbUrl(for track: TrackItem) -> String? {
+        if let local = track.localThumbFile {
+            return "appassets://thumbs/\(local)"
+        }
+        return track.thumbnailUrl
+    }
+
+    func buildStateJson() -> String {
+        let activeId = activePlaylistId.flatMap { id in store.playlists.contains(where: { $0.id == id }) ? id : nil }
+            ?? store.playlists.first?.id
+
+        let playlistsArr: [[String: Any]] = store.playlists.map { pl in
+            let trs = store.tracks.filter { $0.playlistId == pl.id }
+            let cached = trs.filter { $0.cacheState == .CACHED }.count
+            let failed = trs.filter { $0.cacheState == .FAILED }.count
+            let cover = trs.first(where: { $0.localThumbFile != nil }).flatMap { thumbUrl(for: $0) } ?? pl.thumbnailUrl
+            return [
+                "id": pl.id,
+                "title": pl.title,
+                "uploader": pl.uploader,
+                "sourceUrl": pl.sourceUrl,
+                "thumbnail": cover ?? NSNull(),
+                "trackCount": trs.count,
+                "cachedCount": cached,
+                "failedCount": failed
+            ]
+        }
+
+        let activeTracks = activeId != nil ? store.tracks.filter { $0.playlistId == activeId } : []
+        let favTracks = store.tracks.filter { $0.isFavorite }
+        let histTracks = Array(store.tracks.filter { $0.lastPlayedAt > 0 }.sorted { $0.lastPlayedAt > $1.lastPlayedAt }.prefix(40))
+
+        let queueArr: [[String: Any]] = player.queue.enumerated().map { idx, tr in
+            [
+                "index": idx,
+                "trackId": tr.id,
+                "title": tr.title,
+                "artist": tr.artist,
+                "thumbnail": thumbUrl(for: tr) ?? NSNull(),
+                "isOffline": tr.cacheState == .CACHED,
+                "isCurrent": idx == player.currentIndex
+            ]
+        }
+
+        let cur = player.currentTrack
+        let curEntity = cur.flatMap { c in store.tracks.first(where: { $0.id == c.id }) } ?? cur
+
+        let root: [String: Any] = [
+            "activePlaylistId": activeId ?? NSNull(),
+            "isImporting": isImporting,
+            "toast": toast ?? NSNull(),
+            "audioQuality": store.audioQuality.rawValue,
+            "cacheBytes": totalCacheBytes(),
+            "playlists": playlistsArr,
+            "tracks": activeTracks.map(trackDict),
+            "favorites": favTracks.map(trackDict),
+            "history": histTracks.map(trackDict),
+            "queue": queueArr,
+            "currentQueueIndex": player.currentIndex,
+            "sync": [
+                "isRunning": sync.isRunning,
+                "isPaused": sync.isPaused,
+                "playlistId": sync.playlistId ?? NSNull(),
+                "completedCount": sync.completedCount,
+                "totalCount": sync.totalCount,
+                "currentTitle": sync.currentTitle
+            ],
+            "player": [
+                "trackId": cur?.id ?? NSNull(),
+                "playlistId": cur?.playlistId ?? NSNull(),
+                "title": cur?.title ?? "",
+                "artist": cur?.artist ?? "",
+                "thumbnail": (curEntity.flatMap { thumbUrl(for: $0) }) ?? NSNull(),
+                "codecLabel": curEntity?.codecInfo ?? "",
+                "isOffline": curEntity?.cacheState == .CACHED,
+                "isFavorite": curEntity?.isFavorite ?? false,
+                "isPlaying": player.isPlaying,
+                "positionMs": player.positionMs,
+                "durationMs": player.durationMs,
+                "smartShuffle": player.smartShuffle,
+                "repeatMode": player.repeatMode.rawValue,
+                "speed": Double(player.speed),
+                "sleepMode": player.sleepMode,
+                "sleepRemainingSec": player.sleepRemainingSec
+            ],
+            "dsp": [
+                "enabled": dsp.enabled,
+                "presetId": dsp.presetId,
+                "bassStrength": dsp.bassStrength,
+                "loudnessGainMb": dsp.loudnessGainMb,
+                "bands": dsp.bands.map { b in
+                    ["index": b.index, "freqHz": b.freqHz, "levelMb": b.levelMb, "minMb": b.minMb, "maxMb": b.maxMb]
+                }
+            ],
+            "ota": [
+                "manifestUrl": otaState.manifestUrl,
+                "activeVersion": otaState.activeVersion,
+                "availableVersion": otaState.availableVersion ?? NSNull(),
+                "availableNotes": otaState.availableNotes,
+                "isCustomBundleActive": otaState.isCustomBundleActive,
+                "isChecking": otaState.isChecking,
+                "lastStatus": otaState.lastStatus
+            ]
+        ]
+
+        guard let data = try? JSONSerialization.data(withJSONObject: root),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
+    }
+
+    private func trackDict(_ tr: TrackItem) -> [String: Any] {
+        [
+            "id": tr.id,
+            "playlistId": tr.playlistId,
+            "videoId": tr.videoId,
+            "title": tr.title,
+            "artist": tr.artist,
+            "durationSec": tr.durationSec,
+            "durationText": formatDurationSec(tr.durationSec),
+            "thumbnail": thumbUrl(for: tr) ?? NSNull(),
+            "codec": tr.codecInfo,
+            "bitrateKbps": tr.bitrateKbps,
+            "fileSizeBytes": tr.fileSizeBytes,
+            "cacheProgress": tr.cacheProgress,
+            "cacheState": tr.cacheState.rawValue,
+            "isFavorite": tr.isFavorite,
+            "lastPlayedAt": tr.lastPlayedAt,
+            "playCount": tr.playCount,
+            "error": tr.errorMessage ?? NSNull()
+        ]
+    }
+}

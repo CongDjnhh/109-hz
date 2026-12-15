@@ -1,0 +1,80 @@
+name: Build 109 Hz iOS IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "app/src/main/assets/ui/**"
+      - ".github/workflows/build-ios-ipa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Sync shared Web UI into iOS bundle
+        run: |
+          rm -rf ios/Resources/ui
+          mkdir -p ios/Resources/ui
+          cp -R app/src/main/assets/ui/* ios/Resources/ui/
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project 109Hz.xcodeproj \
+            -scheme 109Hz \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          VERSION=$(cat app/src/main/assets/ui/ui-version.txt | tr -d '[:space:]')
+          echo "APP_VERSION=${VERSION}" >> $GITHUB_ENV
+          mkdir -p dist/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/109Hz.app dist/Payload/
+          cd dist
+          zip -qry "109Hz-iOS-v${VERSION}.ipa" Payload
+          ls -lh "109Hz-iOS-v${VERSION}.ipa"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 109Hz-iOS-IPA
+          path: dist/*.ipa
+
+      - name: Publish GitHub Release with IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ env.APP_VERSION }}-ios"
+          name: "109 Hz iOS v${{ env.APP_VERSION }}"
+          body: |
+            ## 109 Hz cho iPhone / iPad (iOS 16 -> iOS 26.1)
+            - Dùng chung 100% giao diện `v${{ env.APP_VERSION }}` (15 theme, Play/Pause morph animation, OTA GitHub Pages).
+            - Phát nhạc nền khi tắt màn hình (`AVAudioSession` `.playback`), điều khiển ngoài Lock Screen & AirPods.
+            - Tải và lưu nhạc M4A/AAC gốc từ YouTube ngay trong máy để nghe offline.
+
+            ### Cách cài lên iPhone (iOS 26.1)
+            Tải file `109Hz-iOS-v${{ env.APP_VERSION }}.ipa` bên dưới và cài bằng **SideStore**, **AltStore**, **Sideloadly**, **Feather**, hoặc **ESign**.
+          files: dist/*.ipa
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
