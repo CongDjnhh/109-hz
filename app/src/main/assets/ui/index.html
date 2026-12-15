@@ -10,7 +10,7 @@
   <div class="app-shell">
     <!-- Top Header -->
     <header class="app-header">
-      <div class="header-left">
+      <button type="button" class="header-logo-btn" id="btn-logo-menu" aria-label="Mở Menu 109 Hz Studio và Cài đặt">
         <div class="logo-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
             <rect x="3" y="9" width="2.5" height="6" rx="1.25"/>
@@ -20,17 +20,25 @@
             <rect x="21" y="9.5" width="2.5" height="5" rx="1.25"/>
           </svg>
         </div>
-        <div>
-          <h1 class="app-title">109 Hz</h1>
-          <p class="app-subtitle">Pure Offline Audio</p>
+        <div class="header-title-wrap">
+          <h1 class="app-title">109 Hz <span class="logo-caret" aria-hidden="true">▾</span></h1>
+          <p class="app-subtitle">Studio · Chạm để mở Menu</p>
         </div>
-      </div>
+      </button>
       <div class="header-right">
         <button type="button" class="icon-circle-btn header-theme-btn" id="btn-open-themes" title="Đổi giao diện màu" aria-label="Đổi giao diện màu">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
             <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
             <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-circle-btn header-settings-btn" id="btn-open-settings" title="Cài đặt & Equalizer" aria-label="Cài đặt & Equalizer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
           </svg>
         </button>
         <span class="pill-badge" id="ui-version-badge">3.0.0</span>
@@ -87,11 +95,11 @@
       <!-- TAB 2: LIBRARY -->
       <section class="tab-view" id="view-library" aria-label="Thư viện">
         <div class="section-head">
-          <h2>Thư viện ngoại tuyến</h2>
-          <div class="section-head-actions">
+          <div>
+            <h2>Thư viện ngoại tuyến</h2>
             <span class="muted-meta" id="library-storage-meta">0 MB</span>
-            <button type="button" class="pill-btn pill-btn-gold" id="btn-create-playlist">+ Tạo Playlist</button>
           </div>
+          <button type="button" class="pill-btn pill-btn-gold" id="btn-create-playlist">+ Tạo Playlist</button>
         </div>
         <div class="playlist-rail" id="playlist-rail"></div>
 
@@ -215,8 +223,12 @@
         </div>
       </section>
 
-      <!-- TAB 3: SETTINGS -->
+      <!-- SETTINGS VIEW (Opened from Logo Menu or Top Gear) -->
       <section class="tab-view" id="view-settings" aria-label="Cài đặt">
+        <div class="section-head settings-back-head">
+          <h2>109 Hz Studio &amp; Cài đặt</h2>
+          <button type="button" class="pill-btn" id="btn-settings-back">← Quay lại</button>
+        </div>
         <!-- Theme Studio Card -->
         <div class="studio-card" id="theme-studio-card">
           <div class="card-row-head">
@@ -375,8 +387,8 @@
       </div>
     </div>
 
-    <!-- Bottom Navigation (4 Tabs) -->
-    <nav class="bottom-nav" aria-label="Điều hướng chính">
+    <!-- Bottom Navigation (3 Single-Row Tabs) -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Điều hướng chính">
       <button type="button" class="nav-btn is-active" data-tab="home">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>
@@ -394,15 +406,6 @@
           <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
         </svg>
         <span>Thư viện</span>
-      </button>
-      <button type="button" class="nav-btn" data-tab="settings">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
-          <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
-          <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
-          <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
-          <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
-        </svg>
-        <span>Cài đặt</span>
       </button>
     </nav>
   </div>

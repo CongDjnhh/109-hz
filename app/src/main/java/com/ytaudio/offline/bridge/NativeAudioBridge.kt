@@ -259,15 +259,19 @@ class NativeAudioBridge(
         root.put("tracks", trArr)
 
         val favArr = JSONArray()
-        allTracks.filter { it.isFavorite }.distinctBy { it.videoId }.forEach { tr ->
-            favArr.put(trackToJson(tr))
-        }
+        allTracks.filter { it.isFavorite }
+            .groupBy { it.videoId }
+            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
+            .forEach { tr ->
+                favArr.put(trackToJson(tr))
+            }
         root.put("favorites", favArr)
 
         val histArr = JSONArray()
         allTracks.filter { it.lastPlayedAt > 0L }
             .sortedByDescending { it.lastPlayedAt }
-            .distinctBy { it.videoId }
+            .groupBy { it.videoId }
+            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
             .take(40)
             .forEach { tr ->
                 histArr.put(trackToJson(tr))
@@ -310,6 +314,9 @@ class NativeAudioBridge(
 
         val currentTrackEntity = playback.trackId?.let { tid -> allTracks.firstOrNull { it.id == tid } }
         val activeThumb = currentTrackEntity?.let { thumbUrlFor(it) } ?: playback.thumbUrl
+        val curVideoId = currentTrackEntity?.videoId ?: playback.trackId?.removePrefix("online_")
+        val isPlayerFav = currentTrackEntity?.isFavorite
+            ?: (curVideoId != null && allTracks.any { it.videoId == curVideoId && it.isFavorite })
 
         root.put(
             "player",
@@ -321,7 +328,7 @@ class NativeAudioBridge(
                 .put("thumbnail", activeThumb ?: JSONObject.NULL)
                 .put("codecLabel", playback.codecLabel)
                 .put("isOffline", playback.isOffline)
-                .put("isFavorite", currentTrackEntity?.isFavorite ?: false)
+                .put("isFavorite", isPlayerFav)
                 .put("isPlaying", playback.isPlaying)
                 .put("positionMs", playback.positionMs)
                 .put("durationMs", playback.durationMs)
@@ -352,6 +359,7 @@ class NativeAudioBridge(
         val searchArr = JSONArray()
         sr.forEach { item ->
             val cachedMatch = allTracks.firstOrNull { it.videoId == item.videoId && it.cacheState == CacheState.CACHED }
+            val isFavMatch = allTracks.any { it.videoId == item.videoId && it.isFavorite }
             searchArr.put(
                 JSONObject()
                     .put("videoId", item.videoId)
@@ -361,6 +369,7 @@ class NativeAudioBridge(
                     .put("durationText", YouTubeExtractor.formatDuration(item.durationSec))
                     .put("thumbnail", item.thumbnailUrl ?: JSONObject.NULL)
                     .put("isCached", cachedMatch != null)
+                    .put("isFavorite", isFavMatch)
             )
         }
         root.put("searchResults", searchArr)
@@ -732,7 +741,42 @@ class NativeAudioBridge(
     @JavascriptInterface
     fun toggleFavorite(trackId: String) {
         scope.launch {
-            val nowFav = repo.toggleFavorite(trackId)
+            var nowFav = false
+            if (trackId.startsWith("online_")) {
+                val vid = trackId.removePrefix("online_")
+                val snap = PlaybackService.snapshot.value
+                val srItem = searchResults.value.firstOrNull { it.videoId == vid }
+                nowFav = repo.setFavoriteForOnlineTrack(
+                    videoId = vid,
+                    title = srItem?.title ?: snap.title.ifBlank { "YouTube Audio" },
+                    artist = srItem?.artist ?: snap.artist.ifBlank { "YouTube" },
+                    durationSec = srItem?.durationSec ?: (snap.durationMs / 1000L).coerceAtLeast(0L),
+                    thumbnailUrl = srItem?.thumbnailUrl ?: snap.thumbUrl
+                )
+            } else {
+                nowFav = repo.toggleFavorite(trackId)
+            }
+            haptic("confirm")
+            toastMessage.value = if (nowFav) "Đã thêm vào Yêu thích." else "Đã bỏ khỏi Yêu thích."
+        }
+    }
+
+    @JavascriptInterface
+    fun toggleFavoriteOnline(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?
+    ) {
+        scope.launch {
+            val nowFav = repo.setFavoriteForOnlineTrack(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                durationSec = durationSec,
+                thumbnailUrl = thumbnailUrl
+            )
             haptic("confirm")
             toastMessage.value = if (nowFav) "Đã thêm vào Yêu thích." else "Đã bỏ khỏi Yêu thích."
         }
@@ -740,6 +784,7 @@ class NativeAudioBridge(
 
     @JavascriptInterface
     fun playCollection(kind: String, startTrackId: String?, useSmartShuffle: Boolean) {
+        val cleanStartId = startTrackId?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
         pendingPlayJob?.cancel()
         pendingPlayJob = scope.launch {
             val ctrl = ensureController()
@@ -754,7 +799,7 @@ class NativeAudioBridge(
             }
             val playable = list.filter { isPlayableLocalTrack(it) }
             if (playable.isEmpty()) {
-                val target = list.firstOrNull { it.id == startTrackId } ?: list.firstOrNull()
+                val target = list.firstOrNull { it.id == cleanStartId } ?: list.firstOrNull()
                 if (target != null) {
                     playTrackInternal(target.id, target.playlistId)
                 } else {
@@ -762,8 +807,10 @@ class NativeAudioBridge(
                 }
                 return@launch
             }
-            val startIdx = if (!startTrackId.isNullOrBlank()) {
-                playable.indexOfFirst { it.id == startTrackId }.coerceAtLeast(0)
+            val startIdx = if (cleanStartId != null) {
+                val startVid = lastTracks.firstOrNull { it.id == cleanStartId }?.videoId
+                playable.indexOfFirst { it.id == cleanStartId || (startVid != null && it.videoId == startVid) }
+                    .coerceAtLeast(0)
             } else if (useSmartShuffle) {
                 SmartShuffleEngine.buildSmartShuffleOrder(
                     playable.map { SmartTrackRef(it.id, it.artist) },

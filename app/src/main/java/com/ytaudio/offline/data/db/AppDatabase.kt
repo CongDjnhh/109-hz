@@ -99,6 +99,15 @@ interface TrackDao {
     @Query("UPDATE tracks SET lastPlayedAt = :playedAt, playCount = playCount + 1 WHERE id = :id")
     suspend fun recordPlay(id: String, playedAt: Long)
 
+    @Query("SELECT * FROM tracks WHERE videoId = :videoId LIMIT 1")
+    suspend fun findAnyByVideoId(videoId: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY CASE WHEN cacheState = 'CACHED' THEN 0 ELSE 1 END, sortOrder ASC")
+    suspend fun getAllFavoriteRows(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC")
+    suspend fun getAllRecentlyPlayedRows(): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE isFavorite = 1 GROUP BY videoId ORDER BY sortOrder ASC")
     suspend fun getFavoriteTracks(): List<TrackEntity>
 

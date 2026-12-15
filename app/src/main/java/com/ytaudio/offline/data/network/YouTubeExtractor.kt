@@ -2,6 +2,11 @@ package com.ytaudio.offline.data.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
@@ -245,27 +250,143 @@ object YouTubeExtractor {
         withContext(Dispatchers.IO) {
             val clean = query.trim()
             if (clean.isBlank()) return@withContext emptyList()
-            val qh = ServiceList.YouTube.searchQHFactory.fromQuery(clean)
-            val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
-            info.relatedItems
-                .filterIsInstance<StreamInfoItem>()
-                .filter { it.duration > 0L && !it.url.isNullOrBlank() }
-                .take(limit)
-                .mapNotNull { item ->
-                    val itemUrl = item.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val vid = extractVideoId(itemUrl) ?: return@mapNotNull null
-                    val thumb = item.thumbnails.lastOrNull()?.url
-                        ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
-                    ResolvedTrack(
-                        videoId = vid,
-                        url = "https://www.youtube.com/watch?v=$vid",
-                        title = item.name?.takeIf { it.isNotBlank() } ?: "Bài hát YouTube",
-                        artist = item.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
-                        durationSec = item.duration.coerceAtLeast(0L),
-                        thumbnailUrl = thumb
-                    )
-                }
+
+            // Primary: NewPipeExtractor search with explicit "videos" content filter
+            val newPipeResults = runCatching {
+                val qh = ServiceList.YouTube.searchQHFactory.fromQuery(clean, listOf("videos"), "")
+                val info = SearchInfo.getInfo(ServiceList.YouTube, qh)
+                info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { !it.url.isNullOrBlank() && it.duration != 0L }
+                    .take(limit)
+                    .mapNotNull { item ->
+                        val itemUrl = item.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val vid = extractVideoId(itemUrl) ?: return@mapNotNull null
+                        val thumb = item.thumbnails.lastOrNull()?.url
+                            ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                        ResolvedTrack(
+                            videoId = vid,
+                            url = "https://www.youtube.com/watch?v=$vid",
+                            title = item.name?.takeIf { it.isNotBlank() } ?: "Bài hát YouTube",
+                            artist = item.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
+                            durationSec = item.duration.coerceAtLeast(0L),
+                            thumbnailUrl = thumb
+                        )
+                    }
+            }.getOrNull().orEmpty()
+
+            if (newPipeResults.isNotEmpty()) return@withContext newPipeResults
+
+            // Reliable fallback: YouTube Innertube JSON search
+            searchViaInnertube(clean, limit)
         }
+
+    private fun searchViaInnertube(query: String, limit: Int): List<ResolvedTrack> {
+        val bodyJson = JSONObject()
+            .put("query", query)
+            .put("params", "EgIQAQ%3D%3D")
+            .put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB")
+                        .put("clientVersion", "2.20250101.00.00")
+                        .put("hl", "vi")
+                        .put("gl", "VN")
+                )
+            )
+            .toString()
+
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("User-Agent", OkHttpDownloader.USER_AGENT)
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        val respBody = OkHttpDownloader.instance.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("YouTube Search HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val out = mutableListOf<ResolvedTrack>()
+        val seen = mutableSetOf<String>()
+        collectInnertubeVideos(JSONObject(respBody), out, seen, limit)
+        return out
+    }
+
+    private fun collectInnertubeVideos(
+        node: Any?,
+        out: MutableList<ResolvedTrack>,
+        seen: MutableSet<String>,
+        limit: Int
+    ) {
+        if (out.size >= limit || node == null) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("videoRenderer")
+                if (renderer != null) {
+                    val vid = renderer.optString("videoId", "")
+                    if (vid.isNotBlank() && seen.add(vid)) {
+                        val title = extractInnertubeText(renderer.optJSONObject("title")) ?: "Bài hát YouTube"
+                        val artist = extractInnertubeText(renderer.optJSONObject("ownerText"))
+                            ?: extractInnertubeText(renderer.optJSONObject("shortBylineText"))
+                            ?: "YouTube"
+                        val durText = extractInnertubeText(renderer.optJSONObject("lengthText")).orEmpty()
+                        val durSec = parseDurationText(durText)
+                        val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                        val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                        if (durSec > 0L) {
+                            out.add(
+                                ResolvedTrack(
+                                    videoId = vid,
+                                    url = "https://www.youtube.com/watch?v=$vid",
+                                    title = title,
+                                    artist = artist,
+                                    durationSec = durSec,
+                                    thumbnailUrl = thumb
+                                )
+                            )
+                        }
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < limit) {
+                    collectInnertubeVideos(node.opt(keys.next()), out, seen, limit)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= limit) break
+                    collectInnertubeVideos(node.opt(i), out, seen, limit)
+                }
+            }
+        }
+    }
+
+    private fun extractInnertubeText(obj: JSONObject?): String? {
+        if (obj == null) return null
+        val simple = obj.optString("simpleText", "")
+        if (simple.isNotBlank()) return simple
+        val runs = obj.optJSONArray("runs") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun parseDurationText(text: String): Long {
+        val parts = text.trim().split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60L + parts[1]
+            3 -> parts[0] * 3600L + parts[1] * 60L + parts[2]
+            else -> 0L
+        }
+    }
 
     fun formatDuration(seconds: Long): String {
         if (seconds <= 0) return "--:--"

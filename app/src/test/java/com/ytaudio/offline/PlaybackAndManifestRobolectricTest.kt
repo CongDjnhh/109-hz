@@ -219,6 +219,18 @@ class PlaybackAndManifestRobolectricTest {
                 assertTrue(repo.addTrackToPlaylist("pl1__v1", customPl.id))
                 assertEquals(1, repo.getTracksForPlaylist(customPl.id).size)
 
+                val onlineFav = repo.setFavoriteForOnlineTrack(
+                    videoId = "xyz123",
+                    title = "Ngổn Ngang",
+                    artist = "MCK",
+                    durationSec = 195L,
+                    thumbnailUrl = null
+                )
+                assertTrue(onlineFav)
+                assertEquals(2, repo.getFavoriteTracks().size)
+                assertFalse(repo.toggleFavorite("online_xyz123"))
+                assertEquals(1, repo.getFavoriteTracks().size)
+
                 val (cleanTitle, cleanArtist) = com.ytaudio.offline.data.network.LyricsClient.cleanTrackQuery(
                     "MCK - Chìm Sâu (Official MV) [4K]",
                     "MCK - Topic"

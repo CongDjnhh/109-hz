@@ -203,19 +203,59 @@ class MusicRepository(
     }
 
     suspend fun toggleFavorite(trackId: String): Boolean {
-        val track = trackDao.getById(trackId) ?: return false
-        val next = !track.isFavorite
-        trackDao.setFavoriteByVideoId(track.videoId, next)
+        val direct = trackDao.getById(trackId)
+        if (direct != null) {
+            val next = !direct.isFavorite
+            trackDao.setFavoriteByVideoId(direct.videoId, next)
+            return next
+        }
+        val vid = trackId.removePrefix("online_").takeIf { trackId.startsWith("online_") && it.isNotBlank() }
+            ?: return false
+        val byVid = trackDao.findAnyByVideoId(vid) ?: return false
+        val next = !byVid.isFavorite
+        trackDao.setFavoriteByVideoId(vid, next)
         return next
+    }
+
+    suspend fun setFavoriteForOnlineTrack(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?
+    ): Boolean {
+        val existing = trackDao.findAnyByVideoId(videoId)
+        if (existing != null) {
+            val next = !existing.isFavorite
+            trackDao.setFavoriteByVideoId(videoId, next)
+            return next
+        }
+        val saved = saveOnlineTrackToPlaylist(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            durationSec = durationSec,
+            thumbnailUrl = thumbnailUrl,
+            targetPlaylistId = YouTubeExtractor.SINGLE_TRACKS_PLAYLIST_ID
+        )
+        trackDao.setFavoriteByVideoId(saved.videoId, true)
+        return true
     }
 
     suspend fun recordTrackPlayed(trackId: String) {
         trackDao.recordPlay(trackId, System.currentTimeMillis())
     }
 
-    suspend fun getFavoriteTracks(): List<TrackEntity> = trackDao.getFavoriteTracks()
+    suspend fun getFavoriteTracks(): List<TrackEntity> =
+        trackDao.getAllFavoriteRows()
+            .groupBy { it.videoId }
+            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
 
-    suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity> = trackDao.getRecentlyPlayed(limit)
+    suspend fun getRecentlyPlayed(limit: Int = 40): List<TrackEntity> =
+        trackDao.getAllRecentlyPlayedRows()
+            .groupBy { it.videoId }
+            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
+            .take(limit)
 
     suspend fun createCustomPlaylist(title: String): PlaylistEntity {
         val clean = title.trim().ifBlank { "Playlist của tôi" }

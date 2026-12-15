@@ -117,6 +117,7 @@
 
   const uiState = {
     activeTab: "home",
+    prevTab: "home",
     libraryFilter: "all",
     activeThemeId: "obsidian-gold",
     nowPlayingOpen: false,
@@ -227,7 +228,23 @@
     img.src = thumbUrl;
   }
 
+  function syncLayoutOffsets() {
+    const nav = document.getElementById("bottom-nav");
+    if (nav) {
+      const h = nav.offsetHeight;
+      if (h > 0) {
+        document.documentElement.style.setProperty("--nav-h", h + "px");
+      }
+    }
+  }
+  window.addEventListener("resize", syncLayoutOffsets);
+
   function switchTab(tabName) {
+    if (tabName !== "settings" && uiState.activeTab !== "settings") {
+      uiState.prevTab = uiState.activeTab;
+    } else if (tabName === "settings" && uiState.activeTab !== "settings") {
+      uiState.prevTab = uiState.activeTab;
+    }
     uiState.activeTab = tabName;
     document.querySelectorAll(".tab-view").forEach(function (sec) {
       sec.classList.toggle("is-active", sec.id === "view-" + tabName);
@@ -235,6 +252,9 @@
     document.querySelectorAll(".nav-btn").forEach(function (btn) {
       btn.classList.toggle("is-active", btn.dataset.tab === tabName);
     });
+    const gearBtn = document.getElementById("btn-open-settings");
+    if (gearBtn) gearBtn.classList.toggle("is-active", tabName === "settings");
+    syncLayoutOffsets();
   }
 
   document.querySelectorAll(".nav-btn").forEach(function (btn) {
@@ -331,6 +351,7 @@
     if (uiState.queueModalOpen && !modalBackdrop.hidden) {
       renderQueueBody(modalBody, s);
     }
+    syncLayoutOffsets();
   };
 
   function getGreetingByHour() {
@@ -611,6 +632,22 @@
         });
       });
 
+      const favSearchBtn = document.createElement("button");
+      favSearchBtn.type = "button";
+      favSearchBtn.className = "icon-circle-btn tr-fav-btn" + (item.isFavorite ? " is-fav" : "");
+      favSearchBtn.title = item.isFavorite ? "Bỏ yêu thích" : "Thêm vào Yêu thích";
+      favSearchBtn.innerHTML = heartSvg(Boolean(item.isFavorite));
+      favSearchBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        triggerHaptic("confirm");
+        if (bridge()) {
+          bridge().toggleFavoriteOnline(
+            item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || ""
+          );
+        }
+      });
+
+      acts.appendChild(favSearchBtn);
       acts.appendChild(dlBtn);
       acts.appendChild(addPlBtn);
       row.appendChild(thumb);
@@ -906,6 +943,14 @@
     }
   }
 
+  function normalizeText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d");
+  }
+
   function getFilteredTracks(s) {
     const filter = uiState.libraryFilter;
     let sourceTracks = s.tracks || [];
@@ -917,10 +962,10 @@
       sourceTracks = s.history || [];
     }
 
-    const q = uiState.searchQuery.trim().toLowerCase();
+    const q = normalizeText(uiState.searchQuery.trim());
     if (!q) return sourceTracks;
     return sourceTracks.filter(function (t) {
-      return t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q);
+      return normalizeText(t.title).includes(q) || normalizeText(t.artist).includes(q);
     });
   }
 
@@ -1273,6 +1318,66 @@
   }
   document.getElementById("btn-open-themes").addEventListener("click", openThemeModal);
   document.getElementById("btn-all-themes").addEventListener("click", openThemeModal);
+
+  const btnSettings = document.getElementById("btn-open-settings");
+  if (btnSettings) {
+    btnSettings.addEventListener("click", function () {
+      triggerHaptic("tick");
+      switchTab(uiState.activeTab === "settings" ? (uiState.prevTab || "home") : "settings");
+    });
+  }
+  const btnSettingsBack = document.getElementById("btn-settings-back");
+  if (btnSettingsBack) {
+    btnSettingsBack.addEventListener("click", function () {
+      switchTab(uiState.prevTab || "home");
+    });
+  }
+  const btnLogoMenu = document.getElementById("btn-logo-menu");
+  if (btnLogoMenu) {
+    btnLogoMenu.addEventListener("click", function () {
+      triggerHaptic("tick");
+      openModal("109 Hz Studio · Chức năng nhanh", function (body) {
+        [
+          {
+            label: "⚙️ Cài đặt Âm thanh, Equalizer & Crossfade",
+            fn: function () { switchTab("settings"); }
+          },
+          {
+            label: "📊 109 Hz Wrapped (Thống kê nghe nhạc)",
+            fn: function () {
+              switchTab("settings");
+              setTimeout(function () {
+                const el = document.getElementById("wrapped-card");
+                if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+              }, 60);
+            }
+          },
+          {
+            label: "🎨 Chọn Giao diện Màu (15 Theme)",
+            fn: function () { openThemeModal(); }
+          },
+          {
+            label: "➕ Tạo Playlist cá nhân mới",
+            fn: function () { promptCreatePlaylist(); }
+          },
+          {
+            label: "🔄 Kiểm tra cập nhật giao diện OTA",
+            fn: function () { if (bridge()) bridge().checkAndApplyOta(); }
+          }
+        ].forEach(function (item) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "modal-action";
+          b.textContent = item.label;
+          b.addEventListener("click", function () {
+            closeModal();
+            item.fn();
+          });
+          body.appendChild(b);
+        });
+      });
+    });
+  }
 
   try {
     applyTheme(localStorage.getItem("109hz_theme") || "obsidian-gold", false);
