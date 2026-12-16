@@ -346,8 +346,41 @@
     return false;
   };
 
-  // Render full state from Native
-  window.__onNativeState = function (s) {
+  // Split state channels:
+  // - window.__onPlayback(playerPatch): lightweight high-frequency playback ticks
+  // - window.__onLibrary(libraryState): library / metadata updates only when data changes
+  // - window.__onNativeState(fullState): backwards-compatible combined entry point
+  let lastTrackListKey = "";
+  let virtualTracksRef = [];
+  let virtualRenderRaf = 0;
+
+  function syncPlayingTrackHighlight(activeTrackId) {
+    const listEl = document.getElementById("track-list");
+    if (!listEl) return;
+    listEl.querySelectorAll(".track-row").forEach(function (row) {
+      row.classList.toggle("is-playing", Boolean(activeTrackId) && row.dataset.trackId === activeTrackId);
+    });
+  }
+
+  window.__onPlayback = function (playerPatch) {
+    if (!playerPatch) return;
+    if (!uiState.native) {
+      uiState.native = { player: playerPatch };
+    } else {
+      const prevTrackId = uiState.native.player ? uiState.native.player.trackId : null;
+      uiState.native.player = playerPatch;
+      if (prevTrackId !== playerPatch.trackId) {
+        syncPlayingTrackHighlight(playerPatch.trackId);
+      }
+    }
+    renderPlayer(uiState.native);
+    renderCrossfade(uiState.native);
+    if (uiState.lyricsOpen) {
+      renderLyrics(uiState.native);
+    }
+  };
+
+  function renderLibraryAndMetadata(s) {
     uiState.native = s;
     document.getElementById("android-local-library-card").hidden =
       !bridge() || typeof bridge().pickLocalAudio !== "function";
@@ -358,7 +391,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.0.0";
+    const ver = s.ota ? s.ota.activeVersion : "3.2.1";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = "Kho ẩn: " + formatBytes(s.cacheBytes);
@@ -373,11 +406,29 @@
     renderWrapped(s);
     renderCrossfade(s);
     renderOta(s);
-    renderPlayer(s);
     if (uiState.queueModalOpen && !modalBackdrop.hidden) {
       renderQueueBody(modalBody, s);
     }
     syncLayoutOffsets();
+  }
+
+  window.__onLibrary = function (libState) {
+    const merged = Object.assign({}, libState);
+    if (!merged.player && uiState.native && uiState.native.player) {
+      merged.player = uiState.native.player;
+    }
+    renderLibraryAndMetadata(merged);
+    if (merged.player) {
+      renderPlayer(merged);
+    }
+  };
+
+  window.__onNativeState = function (s) {
+    renderLibraryAndMetadata(s);
+    renderPlayer(s);
+    if (uiState.lyricsOpen) {
+      renderLyrics(s);
+    }
   };
 
   function getGreetingByHour() {
@@ -905,12 +956,14 @@
   function renderTracks(s) {
     const toolbar = document.getElementById("library-toolbar");
     const listEl = document.getElementById("track-list");
-    listEl.innerHTML = "";
 
     const hasAnyCollection = Boolean(s.activePlaylistId) || (s.favorites && s.favorites.length) || (s.history && s.history.length);
     toolbar.hidden = !hasAnyCollection;
 
     if (!hasAnyCollection) {
+      virtualTracksRef = [];
+      lastTrackListKey = "";
+      listEl.innerHTML = "";
       const hero = document.createElement("div");
       hero.className = "empty-hero";
       hero.innerHTML =
@@ -927,8 +980,11 @@
     }
 
     const filtered = getFilteredTracks(s);
+    virtualTracksRef = filtered;
 
     if (!filtered.length) {
+      lastTrackListKey = "";
+      listEl.innerHTML = "";
       const none = document.createElement("div");
       none.className = "empty-box";
       if (uiState.libraryFilter === "favorites") {
@@ -942,57 +998,52 @@
       return;
     }
 
-    filtered.forEach(function (tr) {
-      const isPlaying = s.player && s.player.trackId === tr.id;
-      const row = document.createElement("div");
-      row.className = "track-row" + (isPlaying ? " is-playing" : "");
+    renderVirtualTrackWindow(s, filtered);
+  }
 
+  function buildTrackRowSignature(tr) {
+    return tr.title + "|" + tr.artist + "|" + tr.durationText + "|" +
+      (tr.codec || "") + "|" + (tr.bitrateKbps || 0) + "|" +
+      tr.cacheState + "|" + tr.cacheProgress + "|" + (tr.isFavorite ? "1" : "0") + "|" + (tr.thumbnail || "");
+  }
+
+  function createOrUpdateTrackRow(existingRow, tr, isPlaying) {
+    const sig = buildTrackRowSignature(tr);
+    if (existingRow && existingRow.dataset.sig === sig) {
+      existingRow.classList.toggle("is-playing", Boolean(isPlaying));
+      existingRow._trackData = tr;
+      return existingRow;
+    }
+
+    const row = existingRow || document.createElement("div");
+    row.dataset.trackId = tr.id;
+    row.dataset.sig = sig;
+    row._trackData = tr;
+    row.className = "track-row" + (isPlaying ? " is-playing" : "");
+
+    if (!existingRow) {
       const thumb = document.createElement("div");
       thumb.className = "tr-thumb";
-      if (tr.thumbnail) {
-        setSafeImage(thumb, tr.thumbnail);
-      } else {
-        thumb.innerHTML = musicNoteSvg(18);
-      }
 
       const info = document.createElement("div");
       info.className = "tr-info";
       const t = document.createElement("p");
       t.className = "tr-title";
-      t.textContent = tr.title;
       const sub = document.createElement("p");
       sub.className = "tr-sub";
-      const codecShort = tr.codec ? " · " + tr.codec.split(" ")[0].toUpperCase() + (tr.bitrateKbps > 0 ? " " + tr.bitrateKbps + "k" : "") : "";
-      sub.textContent = tr.artist + " · " + tr.durationText + codecShort;
       info.appendChild(t);
       info.appendChild(sub);
 
       const status = document.createElement("span");
       status.className = "tr-status";
-      if (tr.cacheState === "CACHED") {
-        status.classList.add("is-cached");
-        status.textContent = "✓";
-        status.title = "Sẵn sàng Offline";
-      } else if (tr.cacheState === "CACHING") {
-        status.classList.add("is-caching");
-        status.textContent = tr.cacheProgress + "%";
-      } else if (tr.cacheState === "FAILED") {
-        status.classList.add("is-failed");
-        status.textContent = "Lỗi";
-      } else {
-        status.textContent = "Chờ";
-      }
 
       const favBtn = document.createElement("button");
       favBtn.type = "button";
-      favBtn.className = "tr-fav-btn" + (tr.isFavorite ? " is-fav" : "");
-      favBtn.innerHTML = heartSvg(Boolean(tr.isFavorite));
-      favBtn.setAttribute("aria-label", tr.isFavorite ? "Bỏ yêu thích" : "Yêu thích");
-      favBtn.setAttribute("aria-pressed", tr.isFavorite ? "true" : "false");
+      favBtn.className = "tr-fav-btn";
       favBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         triggerHaptic("confirm");
-        if (bridge()) bridge().toggleFavorite(tr.id);
+        if (bridge() && row._trackData) bridge().toggleFavorite(row._trackData.id);
       });
 
       const more = document.createElement("button");
@@ -1002,7 +1053,7 @@
       more.setAttribute("aria-label", "Tùy chọn bài hát");
       more.addEventListener("click", function (e) {
         e.stopPropagation();
-        openTrackMenu(tr);
+        if (row._trackData) openTrackMenu(row._trackData);
       });
 
       row.appendChild(thumb);
@@ -1013,17 +1064,129 @@
 
       row.addEventListener("click", function () {
         triggerHaptic("tick");
-        if (!bridge()) return;
+        const curTr = row._trackData;
+        if (!bridge() || !curTr) return;
         if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
-          bridge().playCollection(uiState.libraryFilter, tr.id, false);
+          bridge().playCollection(uiState.libraryFilter, curTr.id, false);
         } else {
-          bridge().playTrack(tr.id, tr.playlistId);
+          bridge().playTrack(curTr.id, curTr.playlistId);
         }
       });
+    }
 
-      listEl.appendChild(row);
-    });
+    const thumb = row.children[0];
+    if (tr.thumbnail) {
+      setSafeImage(thumb, tr.thumbnail);
+    } else {
+      thumb.innerHTML = musicNoteSvg(18);
+    }
+
+    const info = row.children[1];
+    info.children[0].textContent = tr.title;
+    const codecShort = tr.codec ? " · " + tr.codec.split(" ")[0].toUpperCase() + (tr.bitrateKbps > 0 ? " " + tr.bitrateKbps + "k" : "") : "";
+    info.children[1].textContent = tr.artist + " · " + tr.durationText + codecShort;
+
+    const status = row.children[2];
+    status.className = "tr-status";
+    if (tr.cacheState === "CACHED") {
+      status.classList.add("is-cached");
+      status.textContent = "✓";
+      status.title = "Sẵn sàng Offline";
+    } else if (tr.cacheState === "CACHING") {
+      status.classList.add("is-caching");
+      status.textContent = tr.cacheProgress + "%";
+    } else if (tr.cacheState === "FAILED") {
+      status.classList.add("is-failed");
+      status.textContent = "Lỗi";
+    } else {
+      status.textContent = "Chờ";
+    }
+
+    const favBtn = row.children[3];
+    favBtn.className = "tr-fav-btn" + (tr.isFavorite ? " is-fav" : "");
+    favBtn.innerHTML = heartSvg(Boolean(tr.isFavorite));
+    favBtn.setAttribute("aria-label", tr.isFavorite ? "Bỏ yêu thích" : "Yêu thích");
+    favBtn.setAttribute("aria-pressed", tr.isFavorite ? "true" : "false");
+
+    return row;
   }
+
+  function renderVirtualTrackWindow(s, filtered) {
+    const listEl = document.getElementById("track-list");
+    const scroller = document.querySelector(".views-container");
+    const ROW_H = 71;
+    const OVERSCAN = 10;
+    const total = filtered.length;
+
+    let startIdx = 0;
+    let endIdx = total;
+    if (total > 80) {
+      const scrollTop = scroller ? scroller.scrollTop : 0;
+      const viewH = (scroller && scroller.clientHeight > 0) ? scroller.clientHeight : 760;
+      const listOffset = listEl.offsetTop || 0;
+      const relTop = Math.max(0, scrollTop - listOffset);
+      startIdx = Math.max(0, Math.floor(relTop / ROW_H) - OVERSCAN);
+      const visibleCount = Math.ceil(viewH / ROW_H) + OVERSCAN * 2;
+      endIdx = Math.min(total, startIdx + Math.min(visibleCount, 80));
+    }
+
+    const existingMap = new Map();
+    listEl.querySelectorAll(".track-row").forEach(function (el) {
+      if (el.dataset.trackId) existingMap.set(el.dataset.trackId, el);
+    });
+
+    let topSpacer = listEl.querySelector(".track-spacer-top");
+    let bottomSpacer = listEl.querySelector(".track-spacer-bottom");
+    if (!topSpacer) {
+      topSpacer = document.createElement("div");
+      topSpacer.className = "track-spacer-top";
+      topSpacer.setAttribute("aria-hidden", "true");
+    }
+    if (!bottomSpacer) {
+      bottomSpacer = document.createElement("div");
+      bottomSpacer.className = "track-spacer-bottom";
+      bottomSpacer.setAttribute("aria-hidden", "true");
+    }
+    topSpacer.style.height = (startIdx * ROW_H) + "px";
+    bottomSpacer.style.height = ((total - endIdx) * ROW_H) + "px";
+
+    const desiredNodes = [topSpacer];
+    const activeTrackId = s.player ? s.player.trackId : null;
+    for (let i = startIdx; i < endIdx; i++) {
+      const tr = filtered[i];
+      const reused = existingMap.get(tr.id);
+      desiredNodes.push(createOrUpdateTrackRow(reused, tr, activeTrackId === tr.id));
+    }
+    desiredNodes.push(bottomSpacer);
+
+    // Keyed reconcile in place so untouched DOM nodes keep identity
+    const desiredSet = new Set(desiredNodes);
+    Array.from(listEl.children).forEach(function (child) {
+      if (!desiredSet.has(child)) listEl.removeChild(child);
+    });
+    for (let i = 0; i < desiredNodes.length; i++) {
+      const node = desiredNodes[i];
+      const curAtIdx = listEl.children[i];
+      if (curAtIdx !== node) {
+        listEl.insertBefore(node, curAtIdx || null);
+      }
+    }
+  }
+
+  (function setupVirtualScroll() {
+    const scroller = document.querySelector(".views-container");
+    if (!scroller) return;
+    scroller.addEventListener("scroll", function () {
+      if (uiState.activeTab !== "library" || virtualTracksRef.length <= 80) return;
+      if (virtualRenderRaf) return;
+      virtualRenderRaf = requestAnimationFrame(function () {
+        virtualRenderRaf = 0;
+        if (uiState.native && virtualTracksRef.length > 80) {
+          renderVirtualTrackWindow(uiState.native, virtualTracksRef);
+        }
+      });
+    }, { passive: true });
+  })();
 
   function openTrackMenu(tr) {
     openModal(tr.title, function (body) {
@@ -1082,56 +1245,91 @@
       ? "Đang bật <strong>Studio DSP + Soft Limiter</strong> (tự động bù headroom chống rè khi tăng Bass/EQ)."
       : "Đang ở chế độ <strong>Pure Direct</strong> (32-bit Float nguyên bản — âm thanh trong, trung thực, không rè).";
 
-    document.getElementById("bass-slider").value = dsp.bassStrength;
-    document.getElementById("bass-val").textContent = Math.round(dsp.bassStrength / 8) + "%";
-    document.getElementById("loudness-slider").value = dsp.loudnessGainMb;
-    document.getElementById("loudness-val").textContent = "+" + (dsp.loudnessGainMb / 100).toFixed(1) + " dB";
+    const bassSlider = document.getElementById("bass-slider");
+    if (document.activeElement !== bassSlider && bassSlider.dataset.dragging !== "1") {
+      bassSlider.value = dsp.bassStrength;
+      document.getElementById("bass-val").textContent = Math.round(dsp.bassStrength / 8) + "%";
+    }
+    const loudSlider = document.getElementById("loudness-slider");
+    if (document.activeElement !== loudSlider && loudSlider.dataset.dragging !== "1") {
+      loudSlider.value = dsp.loudnessGainMb;
+      document.getElementById("loudness-val").textContent = "+" + (dsp.loudnessGainMb / 100).toFixed(1) + " dB";
+    }
 
     const presetRail = document.getElementById("eq-presets");
-    presetRail.innerHTML = "";
-    PRESETS.forEach(function (p) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "preset-chip" + (p.id === dsp.presetId ? " is-active" : "");
-      chip.textContent = p.label;
-      chip.addEventListener("click", function () {
-        if (bridge()) bridge().applyEqPreset(p.id);
+    if (presetRail.children.length !== PRESETS.length) {
+      presetRail.innerHTML = "";
+      PRESETS.forEach(function (p) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.dataset.presetId = p.id;
+        chip.className = "preset-chip";
+        chip.textContent = p.label;
+        chip.addEventListener("click", function () {
+          if (bridge()) bridge().applyEqPreset(p.id);
+        });
+        presetRail.appendChild(chip);
       });
-      presetRail.appendChild(chip);
+    }
+    Array.from(presetRail.children).forEach(function (chip) {
+      chip.classList.toggle("is-active", chip.dataset.presetId === dsp.presetId);
     });
 
     const bandsEl = document.getElementById("eq-bands");
-    bandsEl.innerHTML = "";
-    (dsp.bands || []).forEach(function (b) {
-      const row = document.createElement("div");
-      row.className = "eq-row";
+    const bands = dsp.bands || [];
+    const existingBandRows = new Map();
+    bandsEl.querySelectorAll(".eq-row").forEach(function (r) {
+      if (r.dataset.bandIndex != null) existingBandRows.set(Number(r.dataset.bandIndex), r);
+    });
+    if (existingBandRows.size !== bands.length) {
+      bandsEl.innerHTML = "";
+      existingBandRows.clear();
+    }
 
-      const freq = document.createElement("span");
+    bands.forEach(function (b) {
+      let row = existingBandRows.get(b.index);
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "eq-row";
+        row.dataset.bandIndex = String(b.index);
+
+        const freq = document.createElement("span");
+        const input = document.createElement("input");
+        input.type = "range";
+        input.step = 100;
+        const dbLabel = document.createElement("strong");
+
+        const setDrag = function (flag) { input.dataset.dragging = flag ? "1" : "0"; };
+        input.addEventListener("pointerdown", function () { setDrag(true); });
+        input.addEventListener("touchstart", function () { setDrag(true); }, { passive: true });
+        input.addEventListener("pointerup", function () { setDrag(false); });
+        input.addEventListener("touchend", function () { setDrag(false); });
+        input.addEventListener("input", function () {
+          const val = Number(input.value);
+          dbLabel.textContent = (val > 0 ? "+" : "") + (val / 100).toFixed(1) + " dB";
+        });
+        input.addEventListener("change", function () {
+          setDrag(false);
+          if (bridge()) bridge().setEqBand(b.index, Number(input.value));
+        });
+
+        row.appendChild(freq);
+        row.appendChild(input);
+        row.appendChild(dbLabel);
+        bandsEl.appendChild(row);
+      }
+
+      const freq = row.children[0];
+      const input = row.children[1];
+      const dbLabel = row.children[2];
       freq.textContent = formatFreq(b.freqHz);
-
-      const input = document.createElement("input");
-      input.type = "range";
       input.min = b.minMb;
       input.max = b.maxMb;
-      input.step = 100;
-      input.value = b.levelMb;
-
-      const dbLabel = document.createElement("strong");
-      const db = (b.levelMb / 100).toFixed(1);
-      dbLabel.textContent = (b.levelMb > 0 ? "+" : "") + db + " dB";
-
-      input.addEventListener("input", function () {
-        const val = Number(input.value);
-        dbLabel.textContent = (val > 0 ? "+" : "") + (val / 100).toFixed(1) + " dB";
-      });
-      input.addEventListener("change", function () {
-        if (bridge()) bridge().setEqBand(b.index, Number(input.value));
-      });
-
-      row.appendChild(freq);
-      row.appendChild(input);
-      row.appendChild(dbLabel);
-      bandsEl.appendChild(row);
+      if (document.activeElement !== input && input.dataset.dragging !== "1") {
+        input.value = b.levelMb;
+        const db = (b.levelMb / 100).toFixed(1);
+        dbLabel.textContent = (b.levelMb > 0 ? "+" : "") + db + " dB";
+      }
     });
   }
 
