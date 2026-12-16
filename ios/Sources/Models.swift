@@ -14,11 +14,6 @@ enum AudioQualityPref: String, Codable {
     case DATA_SAVER
 }
 
-struct LyricsResult {
-    let syncedLyrics: String?
-    let plainLyrics: String?
-}
-
 struct PlaylistItem: Codable, Identifiable {
     let id: String
     var title: String
@@ -178,7 +173,7 @@ struct DspState {
 
 struct OtaState {
     var manifestUrl: String = "https://congdjnhh.github.io/109-hz/manifest.json"
-    var activeVersion: String = "3.2.1"
+    var activeVersion: String = OtaUpdater.bundledVersion
     var availableVersion: String? = nil
     var availableNotes: String = ""
     var isCustomBundleActive: Bool = false

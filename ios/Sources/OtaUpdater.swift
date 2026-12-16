@@ -44,7 +44,13 @@ private final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate {
 }
 
 final class OtaUpdater {
-    static let bundledVersion = "3.2.1"
+    static let bundledVersion: String = {
+        if let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return "3.3.0"
+    }()
     static let defaultManifestUrl = "https://congdjnhh.github.io/109-hz/manifest.json"
     static let maxManifestBytes = 256 * 1024
     static let maxDownloadBytes = 15 * 1024 * 1024

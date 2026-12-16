@@ -4,6 +4,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val appVersionName = rootProject.file("VERSION").readText().trim()
+
 android {
     namespace = "com.ytaudio.offline"
     compileSdk = 35
@@ -12,8 +14,9 @@ android {
         applicationId = "com.ytaudio.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8 + (providers.gradleProperty("ciRunNumber").orNull?.toIntOrNull() ?: 0)
-        versionName = "3.2.1"
+        versionCode = 9 + (providers.gradleProperty("ciRunNumber").orNull?.toIntOrNull() ?: 0)
+        versionName = appVersionName
+        buildConfigField("String", "APP_VERSION", "\"$appVersionName\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -42,8 +45,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

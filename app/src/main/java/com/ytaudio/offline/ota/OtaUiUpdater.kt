@@ -43,7 +43,7 @@ data class OtaState(
     val lastStatus: String = "Đang dùng giao diện gốc ${BUNDLED_VERSION}"
 ) {
     companion object {
-        const val BUNDLED_VERSION = "3.2.1"
+        const val BUNDLED_VERSION = BuildConfig.APP_VERSION
         const val DEFAULT_MANIFEST_URL = "https://congdjnhh.github.io/109-hz/manifest.json"
     }
 }
