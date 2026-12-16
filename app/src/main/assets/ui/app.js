@@ -139,6 +139,31 @@
     return window.NativeAudio || null;
   }
 
+  function getSafeImageUrl(rawUrl) {
+    if (!rawUrl) return null;
+    let url;
+    try { url = new URL(String(rawUrl), window.location.href); } catch (e) { return null; }
+    return ["https:", "appassets:"].includes(url.protocol) ? url.href : null;
+  }
+
+  function setSafeImage(container, rawUrl, className) {
+    if (!container || !rawUrl) return false;
+    let url;
+    try {
+      url = new URL(String(rawUrl), window.location.href);
+    } catch (e) {
+      return false;
+    }
+    if (!(["https:", "appassets:"].includes(url.protocol))) return false;
+    const img = document.createElement("img");
+    img.src = url.href;
+    img.alt = "";
+    img.loading = "lazy";
+    if (className) img.className = className;
+    container.appendChild(img);
+    return true;
+  }
+
   function triggerHaptic(kind) {
     if (bridge() && typeof bridge().haptic === "function") {
       bridge().haptic(kind || "tick");
@@ -225,7 +250,9 @@
         // Fallback smoothly to warm champagne gold tint
       }
     };
-    img.src = thumbUrl;
+    const safeUrl = getSafeImageUrl(thumbUrl);
+    if (!safeUrl) return;
+    img.src = safeUrl;
   }
 
   function syncLayoutOffsets() {
@@ -401,10 +428,7 @@
           const art = document.createElement("div");
           art.className = "quick-tile-art";
           if (t.thumb) {
-            const img = document.createElement("img");
-            img.src = t.thumb;
-            img.alt = "";
-            art.appendChild(img);
+            if (!setSafeImage(art, t.thumb)) art.textContent = t.glyph;
           } else {
             art.textContent = t.glyph;
           }
@@ -433,9 +457,10 @@
         const card = document.createElement("button");
         card.type = "button";
         card.className = "media-card";
-        card.innerHTML = '<div class="media-card-cover">' +
-          (tr.thumbnail ? '<img src="' + tr.thumbnail + '" alt="" loading="lazy" />' : "109") +
-          "</div>";
+        const cover = document.createElement("div");
+        cover.className = "media-card-cover";
+        if (!setSafeImage(cover, tr.thumbnail)) cover.textContent = "109";
+        card.appendChild(cover);
         const h = document.createElement("strong");
         h.textContent = tr.title;
         const sub = document.createElement("span");
@@ -501,9 +526,10 @@
         const card = document.createElement("button");
         card.type = "button";
         card.className = "media-card";
-        card.innerHTML = '<div class="media-card-cover">' +
-          (m.thumb ? '<img src="' + m.thumb + '" alt="" loading="lazy" />' : "MIX") +
-          "</div>";
+        const cover = document.createElement("div");
+        cover.className = "media-card-cover";
+        if (!setSafeImage(cover, m.thumb)) cover.textContent = "MIX";
+        card.appendChild(cover);
         const h = document.createElement("strong");
         h.textContent = m.title;
         const sub = document.createElement("span");
@@ -529,9 +555,10 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "artist-bubble";
-        btn.innerHTML = '<div class="artist-avatar">' +
-          (a.thumbnail ? '<img src="' + a.thumbnail + '" alt="" loading="lazy" />' : a.artist.slice(0, 1).toUpperCase()) +
-          "</div>";
+        const avatar = document.createElement("div");
+        avatar.className = "artist-avatar";
+        if (!setSafeImage(avatar, a.thumbnail)) avatar.textContent = String(a.artist || "♪").slice(0, 1).toUpperCase();
+        btn.appendChild(avatar);
         const nm = document.createElement("strong");
         nm.textContent = a.artist;
         const pl = document.createElement("span");
@@ -572,9 +599,7 @@
 
       const thumb = document.createElement("div");
       thumb.className = "search-thumb";
-      if (item.thumbnail) {
-        thumb.innerHTML = '<img src="' + item.thumbnail + '" alt="" loading="lazy" />';
-      }
+      setSafeImage(thumb, item.thumbnail);
       const playNow = function () {
         triggerHaptic("tick");
         if (bridge()) {
@@ -869,10 +894,7 @@
       const cover = document.createElement("div");
       cover.className = "pl-cover";
       if (pl.thumbnail) {
-        const img = document.createElement("img");
-        img.src = pl.thumbnail;
-        img.alt = "";
-        cover.appendChild(img);
+        setSafeImage(cover, pl.thumbnail);
       } else {
         cover.innerHTML = musicNoteSvg(24);
       }
@@ -1017,11 +1039,7 @@
       const thumb = document.createElement("div");
       thumb.className = "tr-thumb";
       if (tr.thumbnail) {
-        const img = document.createElement("img");
-        img.src = tr.thumbnail;
-        img.alt = "";
-        img.loading = "lazy";
-        thumb.appendChild(img);
+        setSafeImage(thumb, tr.thumbnail);
       } else {
         thumb.innerHTML = musicNoteSvg(18);
       }
@@ -1246,11 +1264,12 @@
     const npThumb = document.getElementById("np-thumb");
     const npFallback = document.getElementById("np-art-fallback");
 
-    if (p.thumbnail) {
-      miniThumb.src = p.thumbnail;
+    const safeThumb = getSafeImageUrl(p.thumbnail);
+    if (safeThumb) {
+      miniThumb.src = safeThumb;
+      npThumb.src = safeThumb;
       miniThumb.hidden = false;
       miniFallback.hidden = true;
-      npThumb.src = p.thumbnail;
       npThumb.hidden = false;
       npFallback.hidden = true;
       applyDynamicBackdrop(p.thumbnail);

@@ -125,6 +125,21 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         pushStateToWeb()
     }
 
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard navigationAction.targetFrame?.isMainFrame == true,
+              let url = navigationAction.request.url,
+              url.scheme == "appassets",
+              url.host == "ui" else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
     private func pushStateToWeb() {
         let jsonStr = library.buildStateJson()
         guard let quotedData = try? JSONSerialization.data(withJSONObject: [jsonStr]),
@@ -136,7 +151,8 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "nativeAudio",
+        guard message.frameInfo.isMainFrame,
+              message.name == "nativeAudio",
               let body = message.body as? [String: Any],
               let method = body["method"] as? String else { return }
         let args = (body["args"] as? [Any]) ?? []
