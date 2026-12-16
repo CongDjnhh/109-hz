@@ -2,8 +2,10 @@ package com.ytaudio.offline.bridge
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -20,6 +22,7 @@ import com.ytaudio.offline.audio.SmartTrackRef
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
+import com.ytaudio.offline.data.db.AppDatabase
 import com.ytaudio.offline.data.network.AudioQualityPref
 import com.ytaudio.offline.data.network.YouTubeExtractor
 import com.ytaudio.offline.ota.OtaState
@@ -40,12 +43,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class NativeAudioBridge(
     private val context: Context,
     private val webView: WebView,
     private val onReloadWebUi: () -> Unit,
     private val onRequestNotificationPermission: () -> Unit,
+    private val onRequestLocalAudioImport: () -> Unit = {},
     private val onApplySystemTheme: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     private val app = context.applicationContext as App
@@ -74,6 +80,115 @@ class NativeAudioBridge(
     private var lastTracks: List<TrackEntity> = emptyList()
     private var lastReportedPlaybackError: String? = null
     private var restoredOnce = false
+
+    @JavascriptInterface
+    fun exportLibraryBackup(): String = runCatching {
+        JSONObject().put("format", "109hz-library").put("version", 1).put("createdAt", System.currentTimeMillis()).apply {
+            put("playlists", JSONArray().also { array -> lastPlaylists.forEach { p ->
+                array.put(JSONObject().put("id", p.id).put("sourceUrl", p.sourceUrl).put("title", p.title)
+                    .put("uploader", p.uploader).put("thumbnailUrl", p.thumbnailUrl ?: JSONObject.NULL)
+                    .put("trackCount", p.trackCount).put("createdAt", p.createdAt))
+            } })
+            put("tracks", JSONArray().also { array -> lastTracks.forEach { t ->
+                array.put(JSONObject().put("id", t.id).put("playlistId", t.playlistId).put("videoId", t.videoId)
+                    .put("sourceUrl", t.sourceUrl).put("title", t.title).put("artist", t.artist)
+                    .put("durationSec", t.durationSec).put("thumbnailUrl", t.thumbnailUrl ?: JSONObject.NULL)
+                    .put("localAudioPath", t.localAudioPath ?: JSONObject.NULL).put("localThumbPath", t.localThumbPath ?: JSONObject.NULL)
+                    .put("codecInfo", t.codecInfo ?: JSONObject.NULL).put("bitrateKbps", t.bitrateKbps)
+                    .put("fileSizeBytes", t.fileSizeBytes).put("cacheState", t.cacheState.name)
+                    .put("sortOrder", t.sortOrder).put("isFavorite", t.isFavorite)
+                    .put("lastPlayedAt", t.lastPlayedAt).put("playCount", t.playCount))
+            } })
+        }.toString()
+    }.getOrElse { "" }
+
+    @JavascriptInterface
+    fun restoreLibraryBackup(raw: String) {
+        if (raw.length > 10_000_000) { toastMessage.value = "File sao lưu quá lớn."; return }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val root = JSONObject(raw)
+                require(root.optString("format") == "109hz-library" && root.optInt("version") == 1) { "File sao lưu không đúng định dạng." }
+                val playlists = root.optJSONArray("playlists") ?: JSONArray()
+                val tracks = root.optJSONArray("tracks") ?: JSONArray()
+                require(playlists.length() <= 500 && tracks.length() <= 20_000) { "File sao lưu vượt giới hạn." }
+                val db = AppDatabase.getInstance(app)
+                val playlistItems = (0 until playlists.length()).map { i ->
+                    val o = playlists.getJSONObject(i)
+                    PlaylistEntity(o.getString("id"), o.optString("sourceUrl"), o.optString("title", "Playlist"),
+                        o.optString("uploader"), o.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                        o.optInt("trackCount"), o.optLong("createdAt", System.currentTimeMillis()))
+                }
+                playlistItems.forEach { db.playlistDao().upsert(it) }
+                val audioRoot = File(app.filesDir, "offline_audio").canonicalFile
+                val trackItems = (0 until tracks.length()).mapNotNull { i ->
+                    val o = tracks.getJSONObject(i)
+                    val path = o.optString("localAudioPath").takeIf { it.isNotBlank() && it != "null" }
+                    val file = path?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+                    val validFile = file?.takeIf { it.path.startsWith(audioRoot.path + File.separator) && it.isFile && it.length() >= 1024L }
+                    TrackEntity(id = o.getString("id"), playlistId = o.getString("playlistId"), videoId = o.getString("videoId"),
+                        sourceUrl = o.optString("sourceUrl"), title = o.optString("title", "Bài hát"), artist = o.optString("artist"),
+                        durationSec = o.optLong("durationSec"), thumbnailUrl = o.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                        localThumbPath = o.optString("localThumbPath").takeIf { it.isNotBlank() && it != "null" },
+                        localAudioPath = validFile?.path, codecInfo = o.optString("codecInfo").takeIf { it.isNotBlank() && it != "null" },
+                        bitrateKbps = o.optInt("bitrateKbps"), fileSizeBytes = validFile?.length() ?: 0L,
+                        cacheProgress = if (validFile != null) 100 else 0, cacheState = if (validFile != null) CacheState.CACHED else CacheState.PENDING,
+                        sortOrder = o.optInt("sortOrder"), isFavorite = o.optBoolean("isFavorite"),
+                        lastPlayedAt = o.optLong("lastPlayedAt"), playCount = o.optInt("playCount"))
+                }
+                db.trackDao().upsertAll(trackItems)
+                toastMessage.value = "Đã khôi phục ${playlistItems.size} playlist và ${trackItems.size} bài hát."
+            }.onFailure { toastMessage.value = "Không thể khôi phục: ${it.message ?: "file không hợp lệ"}" }
+        }
+    }
+
+    @JavascriptInterface
+    fun pickLocalAudio() = onRequestLocalAudioImport()
+
+    fun importLocalAudioUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val db = AppDatabase.getInstance(app)
+            val playlistId = "local_audio_library"
+            val existing = db.playlistDao().getById(playlistId)
+            val imported = mutableListOf<TrackEntity>()
+            uris.take(500).forEach { uri ->
+                runCatching {
+                    val key = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
+                        .take(12).joinToString("") { "%02x".format(it) }
+                    val old = db.trackDao().getById("${playlistId}__$key")
+                    if (old != null && File(old.localAudioPath.orEmpty()).isFile) return@runCatching
+                    val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                        ?: "Bài hát $key"
+                    val ext = name.substringAfterLast('.', "m4a").lowercase().replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "m4a" }
+                    val file = File(File(app.filesDir, "offline_audio"), "local_$key.$ext")
+                    app.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
+                        ?: error("Không đọc được tệp")
+                    val retriever = MediaMetadataRetriever()
+                    val metadata = runCatching { retriever.setDataSource(app, uri); retriever }.getOrNull()
+                    val title = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                        ?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.')
+                    val artist = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+                    val duration = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000) ?: 0L
+                    runCatching { retriever.release() }
+                    imported += TrackEntity(id = "${playlistId}__$key", playlistId = playlistId, videoId = "local_$key",
+                        sourceUrl = "local://$key", title = title, artist = artist, durationSec = duration,
+                        thumbnailUrl = null, localAudioPath = file.absolutePath, fileSizeBytes = file.length(),
+                        cacheProgress = 100, cacheState = CacheState.CACHED, sortOrder = imported.size)
+                }.onFailure { toastMessage.value = "Không thể nhập một số tệp âm thanh." }
+            }
+            if (imported.isNotEmpty()) {
+                val all = db.trackDao().getTracksForPlaylist(playlistId).associateBy { it.id }.toMutableMap()
+                imported.forEach { all[it.id] = it }
+                val tracks = all.values.sortedBy { it.title.lowercase() }.mapIndexed { i, t -> t.copy(sortOrder = i) }
+                db.playlistDao().upsert(PlaylistEntity(playlistId, "local://library", "Nhạc trên thiết bị", "Tệp cục bộ", null,
+                    tracks.size, existing?.createdAt ?: System.currentTimeMillis()))
+                db.trackDao().upsertAll(tracks)
+                toastMessage.value = "Đã nhập ${imported.size} bài nhạc từ thiết bị."
+            }
+        }
+    }
 
     init {
         connectController()

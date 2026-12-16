@@ -38,6 +38,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    private val localAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> bridge?.importLocalAudioUris(uris) }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -115,6 +119,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onRequestNotificationPermission = ::ensureNotificationPermission,
+            onRequestLocalAudioImport = { runOnUiThread { localAudioLauncher.launch(arrayOf("audio/*")) } },
             onApplySystemTheme = { bgHex, isLight ->
                 runOnUiThread {
                     val parsed = runCatching { Color.parseColor(bgHex) }.getOrNull() ?: Color.parseColor("#0A0A0C")

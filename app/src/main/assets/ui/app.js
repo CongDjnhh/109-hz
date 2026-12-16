@@ -1419,6 +1419,28 @@
     }
   });
 
+  document.getElementById("btn-backup-export").addEventListener("click", function () {
+    const b = bridge();
+    const area = document.getElementById("library-backup-json");
+    const payload = b && b.exportLibraryBackup ? b.exportLibraryBackup() : "";
+    if (!payload) { showToast("Chưa thể tạo bản sao lưu lúc này."); return; }
+    area.value = payload;
+    area.focus();
+    area.select();
+    showToast("Đã tạo bản sao lưu. Hãy sao chép và lưu JSON an toàn.");
+  });
+
+  document.getElementById("btn-import-local-audio").addEventListener("click", function () {
+    if (bridge() && bridge().pickLocalAudio) bridge().pickLocalAudio();
+    else showToast("Nhập nhạc cục bộ hiện có trên Android.");
+  });
+
+  document.getElementById("btn-backup-restore").addEventListener("click", function () {
+    const payload = document.getElementById("library-backup-json").value.trim();
+    if (!payload) { showToast("Dán nội dung JSON sao lưu trước."); return; }
+    if (bridge() && bridge().restoreLibraryBackup) bridge().restoreLibraryBackup(payload);
+  });
+
   document.getElementById("btn-ota-banner-apply").addEventListener("click", function () {
     if (bridge()) {
       bridge().checkAndApplyOta();
@@ -1639,6 +1661,20 @@
     }, { passive: true });
   })();
 
+  const driveModeBtn = document.getElementById("btn-drive-mode");
+  const savedDriveMode = localStorage.getItem("109hz-drive-mode") === "on";
+  document.body.classList.toggle("drive-mode", savedDriveMode);
+  driveModeBtn.setAttribute("aria-pressed", String(savedDriveMode));
+  driveModeBtn.classList.toggle("is-active", savedDriveMode);
+  driveModeBtn.addEventListener("click", function () {
+    const enabled = !document.body.classList.contains("drive-mode");
+    document.body.classList.toggle("drive-mode", enabled);
+    driveModeBtn.setAttribute("aria-pressed", String(enabled));
+    driveModeBtn.classList.toggle("is-active", enabled);
+    localStorage.setItem("109hz-drive-mode", enabled ? "on" : "off");
+    if (enabled) setNowPlayingOpen(true);
+  });
+
   document.getElementById("btn-sleep-timer").addEventListener("click", function () {
     openModal("Hẹn giờ tắt nhạc", function (body) {
       [
@@ -1758,6 +1794,8 @@
   // Boot: request native state or render luxury preview state in browser
   if (bridge()) {
     if (bridge().platform === "ios") {
+      document.getElementById("android-local-library-card").hidden = true;
+      document.getElementById("android-library-backup-card").hidden = true;
       const dspCard = document.getElementById("dsp-card");
       const npEqButton = document.getElementById("btn-np-eq");
       if (dspCard) dspCard.hidden = true;

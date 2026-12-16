@@ -338,6 +338,24 @@
           </div>
         </div>
 
+        <div class="studio-card" id="android-local-library-card">
+          <p class="kicker">THƯ VIỆN CỤC BỘ</p>
+          <h2 class="card-heading">Nhạc trên thiết bị</h2>
+          <p class="card-desc">Chọn tệp âm thanh từ thiết bị. App sẽ sao chép vào kho riêng để phát ổn định cả khi offline.</p>
+          <button type="button" class="btn-surface btn-full" id="btn-import-local-audio">Chọn nhạc trong máy</button>
+        </div>
+
+        <div class="studio-card" id="android-library-backup-card">
+          <p class="kicker">BẢO VỆ THƯ VIỆN</p>
+          <h2 class="card-heading">Sao lưu &amp; khôi phục</h2>
+          <p class="card-desc">Sao lưu playlist, yêu thích và lịch sử nghe. Bản sao trên máy khác sẽ tải lại nhạc offline khi bạn chọn đồng bộ.</p>
+          <div class="ota-btn-row">
+            <button type="button" class="btn-surface" id="btn-backup-export">Tạo bản sao lưu</button>
+            <button type="button" class="btn-gold" id="btn-backup-restore">Khôi phục bản sao</button>
+          </div>
+          <textarea id="library-backup-json" class="text-input" rows="5" autocomplete="off" spellcheck="false" placeholder="Bản sao lưu JSON sẽ hiện ở đây; dán JSON để khôi phục."></textarea>
+        </div>
+
         <!-- Simplified 1-Tap OTA Update -->
         <div class="studio-card">
           <div class="card-row-head">
@@ -500,6 +518,7 @@
       </div>
 
       <div class="np-utility-bar">
+        <button type="button" class="np-chip-btn" id="btn-drive-mode" aria-pressed="false">Chế độ lái xe</button>
         <button type="button" class="np-chip-btn" id="btn-sleep-timer">Hẹn giờ: Tắt</button>
         <button type="button" class="np-chip-btn" id="btn-np-queue">Hàng đợi</button>
         <button type="button" class="np-chip-btn" id="btn-speed-cycle">1.0x</button>

@@ -183,7 +183,7 @@ final class LibraryManager {
             ]
             do {
                 var request = URLRequest(url: components.url!)
-                request.setValue("109Hz-iOS/3.1.0", forHTTPHeaderField: "User-Agent")
+                request.setValue("109Hz-iOS/3.2.0", forHTTPHeaderField: "User-Agent")
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse,
                       (200...299).contains(http.statusCode),
