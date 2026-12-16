@@ -9,15 +9,16 @@ on:
       - ".github/workflows/build-ios-ipa.yml"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-ipa:
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -48,7 +49,7 @@ jobs:
 
       - name: Package IPA
         run: |
-          VERSION=$(cat app/src/main/assets/ui/ui-version.txt | tr -d '[:space:]')
+          VERSION=$(tr -d '[:space:]' < VERSION)
           echo "APP_VERSION=${VERSION}" >> $GITHUB_ENV
           mkdir -p dist/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/109Hz.app dist/Payload/
@@ -57,21 +58,21 @@ jobs:
           ls -lh "109Hz-iOS-v${VERSION}.ipa"
 
       - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: 109Hz-iOS-IPA
           path: dist/*.ipa
 
       - name: Publish GitHub Release with IPA
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: "v${{ env.APP_VERSION }}-ios"
           name: "109 Hz iOS v${{ env.APP_VERSION }}"
           body: |
-            ## 109 Hz cho iPhone / iPad (iOS 16 -> iOS 26.1)
-            - Dùng chung 100% giao diện `v${{ env.APP_VERSION }}` (15 theme, Play/Pause morph animation, OTA GitHub Pages).
-            - Phát nhạc nền khi tắt màn hình (`AVAudioSession` `.playback`), điều khiển ngoài Lock Screen & AirPods.
-            - Tải và lưu nhạc M4A/AAC gốc từ YouTube ngay trong máy để nghe offline.
+            ## 109 Hz cho iPhone / iPad (iOS 16+)
+            - Dùng chung 100% giao diện `v${{ env.APP_VERSION }}` (21 bảng màu hiện đại, hỗ trợ tiếng Việt / English, OTA ký ECDSA P-256).
+            - Phát nhạc nền khi tắt màn hình (`AVAudioSession` `.playback`), tự tạm dừng khi rút tai nghe hoặc có cuộc gọi, lưu tốc độ & chế độ lặp.
+            - Hỗ trợ playlist dài (>100 bài qua continuation), tải nền (`URLSession` background), không sao lưu file nhạc lên iCloud.
 
             ### Cách cài lên iPhone (iOS 26.1)
             Tải file `109Hz-iOS-v${{ env.APP_VERSION }}.ipa` bên dưới và cài bằng **SideStore**, **AltStore**, **Sideloadly**, **Feather**, hoặc **ESign**.

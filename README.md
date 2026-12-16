@@ -1,47 +1,80 @@
-# 109 Hz — Offline YouTube Music Player
+# 109 Hz — Trình phát nhạc ngoại tuyến (Android & iOS)
 
-Ứng dụng Android nghe nhạc offline trọn bộ danh sách phát YouTube, kết hợp lõi phát **32-bit Pure Audio Engine** & lưu trữ **Native Android** với giao diện **109 Hz (Obsidian & Champagne Gold)** có thể cập nhật **OTA qua GitHub Pages hoặc Wi-Fi LAN** mà không cần cài lại `.apk`.
+**109 Hz** là ứng dụng nghe nhạc ngoại tuyến dùng chung giao diện WebView (`app/src/main/assets/ui/`) trên cả **Android native** (Kotlin, Media3 ExoPlayer, Room) và **iOS native** (Swift, AVFoundation), hỗ trợ cập nhật giao diện OTA có chữ ký số ECDSA P-256 qua GitHub Pages.
 
-## Tính năng chính
+> **Lưu ý sử dụng cá nhân & bản quyền:** Ứng dụng này được phát triển phục vụ nhu cầu nghe nhạc cá nhân. Người dùng tự chịu trách nhiệm tuân thủ Điều khoản Dịch vụ của YouTube và luật bản quyền tại địa phương khi tải hoặc lưu trữ nội dung ngoại tuyến.
 
-- **Lõi âm thanh & đồng bộ Native Android:**
-  - `NewPipeExtractor v0.27.1` đọc toàn bộ playlist YouTube nhiều trang và tách luồng `bestaudio` trực tiếp trên máy (tải phân đoạn `Range` 512 KB, tự động retry khi rớt mạng, kiểm tra toàn vẹn dung lượng tải, hỗ trợ Tạm dừng / Tiếp tục).
-  - Lưu cache riêng trong `filesDir/offline_audio` + `.nomedia` (không xuất file rời ra thư mục Downloads/Music).
-  - Tùy chọn chất lượng: **Gốc tối đa (Best Original)** hoặc **Tiết kiệm (~64 kbps)**.
-- **Trình phát Media3 Pure Audio & Studio DSP:**
-  - Mặc định ở chế độ **Pure Direct** (32-bit float PCM output, tắt hoàn toàn hiệu ứng can thiệp để giữ âm thanh trong, không rè).
-  - Tùy chọn bật **Studio DSP** với Equalizer 5 băng tần, Bass Boost, Loudness Enhancer, Soft Limiter (-0.5 dBFS trên Android 9+) và tự động bù headroom.
-  - **Smart Shuffle** (Fisher-Yates theo chu kỳ + giãn cách cùng nghệ sĩ), **Sleep Timer** (`15 / 30 / 60 phút` hoặc `Hết bài hiện tại`), tốc độ `0.75x – 2.0x` và tự động lưu vị trí nghe dở.
-- **Cập nhật UI OTA qua GitHub Pages:**
-  - GitHub Actions workflow `.github/workflows/publish-ui-ota.yml` tự động đóng gói `app/src/main/assets/ui/**` thành `ui-bundle.zip` + `manifest.json` (kèm SHA-256) và deploy lên GitHub Pages mỗi khi bạn cập nhật giao diện trên nhánh `main`.
-  - Mở tab **Cài đặt** trong app 109 Hz → kiểm tra & cập nhật UI trực tiếp trên điện thoại mà không cần laptop hay cài lại APK.
+---
 
-## Build & Test trên Windows
+## Kiến trúc & tính năng chính
 
-```bat
-gradlew.bat testDebugUnitTest assembleDebug
+- **Một nguồn phiên bản duy nhất:** file [`VERSION`](VERSION) ở thư mục gốc đồng bộ cho Gradle (`BuildConfig.APP_VERSION`), Android/iOS OTA, `ui-version.txt`, và tag phát hành CI.
+- **Lưu trữ an toàn dữ liệu:**
+  - Android dùng Room (`exportSchema = true`, `@Upsert`, transaction khi nhập/khôi phục) và dọn file mồ côi tự động.
+  - iOS dùng `library.json` có `schemaVersion`, tự sao lưu file hỏng trước khi ghi đè, đếm tham chiếu khi xoá cache, và đánh dấu thư mục cache không sao lưu lên iCloud (`isExcludedFromBackup = true`).
+- **Tải ngoại tuyến ổn định:**
+  - Android hỗ trợ tạm dừng / tiếp tục từ file `.part` qua HTTP `Range`, khoá theo `videoId` chống ghi đè đồng thời, hàng đợi đồng bộ nhiều playlist, và xử lý `onTimeout` cho Android 15 (`dataSync`).
+  - iOS hỗ trợ đọc playlist dài qua continuation, tải nền bằng `URLSessionConfiguration.background`, và gộp ghi đĩa trên `@MainActor`.
+- **Phát nhạc & điều khiển:**
+  - **Android:** Media3 `ExoPlayer` + `MediaSessionService` (custom commands + `onPlaybackResumption`), hẹn giờ ngủ "Hết bài" dùng `pauseAtEndOfMediaItems`, Smart Shuffle chọn ngẫu nhiên bài mở đầu.
+  - **iOS:** `AVPlayer` + `AVAudioSession`, tự tạm dừng khi rút tai nghe / có cuộc gọi, lưu tốc độ & chế độ lặp, khôi phục thứ tự hàng đợi gốc khi tắt Smart Shuffle.
+- **Lưu ý kỹ thuật thực tế về âm thanh:**
+  - Tuỳ chọn 32-bit float output của Media3 (`setEnableFloatOutput(true)`) chỉ áp dụng khi giải mã nguồn PCM độ phân giải cao; các luồng nén tiêu chuẩn (AAC/Opus) vẫn được giải mã theo pipeline chuẩn của thiết bị.
+  - Tính năng **Crossfade** hiện hoạt động theo cơ chế **fade-out / fade-in âm lượng** trên một player duy nhất (không chồng phát hai luồng âm thanh cùng lúc).
+- **Giao diện hiện đại & hiệu năng cao:**
+  - Tách kênh trạng thái `__onPlayback` (nhẹ, chỉ chạy khi đang phát) và `__onLibrary` (chỉ chạy khi thư viện thay đổi), ảo hoá danh sách dài (>80 bài) với keyed DOM reconciliation.
+  - 21 bảng màu trung tính tối ưu độ tương phản WCAG AA, hỗ trợ song ngữ **Tiếng Việt / English**.
+- **Bảo mật OTA:**
+  - Mọi gói UI OTA đều phải có chữ ký số **ECDSA P-256** (`SHA256withECDSA`) hợp lệ cho `109hz-ota-v1\n{version}\n{sha256}\n{minNativeVersion}`, chặn hạ cấp, chặn redirect HTTPS → HTTP, giới hạn kích thước/số entry ZIP, và tự động rollback sau 8 giây nếu UI mới không gọi `requestState()`.
+
+---
+
+## Kiểm thử & Build
+
+### Android
+```bash
+# Chạy toàn bộ unit test (Robolectric + JUnit), Android Lint và build debug APK
+./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+
+# Build bản release đã bật R8 minify & shrinkResources
+./gradlew assembleRelease --no-daemon
 ```
 
-File `.apk` đầu ra: `app\build\outputs\apk\debug\app-debug.apk`.
-
-## APK Android tự động trên GitHub
-
-Workflow `.github/workflows/build-android-apk.yml` tự build APK debug cho mỗi cập nhật `main` và lưu trong GitHub Actions Artifacts. Để workflow phát hành APK release có thể cập nhật đè lên bản cài hiện tại, hãy cấu hình một khóa ký ổn định tại **Settings → Secrets and variables → Actions** của repository:
-
-- `ANDROID_KEYSTORE_BASE64`: nội dung file keystore đã mã hóa Base64.
-- `ANDROID_KEYSTORE_PASSWORD`: mật khẩu keystore.
-- `ANDROID_KEY_ALIAS`: alias của khóa.
-- `ANDROID_KEY_PASSWORD`: mật khẩu khóa.
-
-Trong trường **Value**, chỉ dán phần sau dấu `=` tương ứng trong file sao lưu; workflow cũng tự loại bỏ tiền tố tên biến nếu bạn dán nguyên cả dòng.
-
-Workflow chỉ phát hành APK release khi đủ bốn secret. Giữ lại cùng keystore cho mọi phiên bản về sau; thay khóa sẽ khiến Android từ chối cập nhật đè và buộc người nghe gỡ ứng dụng trước khi cài bản mới. APK debug trong Artifacts dùng khóa debug của runner nên phù hợp để cài mới/thử nghiệm, không dùng làm đường nâng cấp ổn định.
-
-Nếu chưa có khóa ký, tạo một lần trên máy riêng tư rồi lưu an toàn:
-
-```powershell
-keytool -genkeypair -v -keystore 109hz-release.jks -alias 109hz -keyalg RSA -keysize 2048 -validity 10000
-$env:ANDROID_KEYSTORE_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('.\109hz-release.jks'))
+### Giao diện Web (Playwright)
+```bash
+cd web-tests
+npm install
+npm test
 ```
 
-Chép giá trị Base64 vào secret `ANDROID_KEYSTORE_BASE64`; nhập mật khẩu và alias vào ba secret còn lại. Không commit file `.jks` hoặc mật khẩu vào Git.
+### iOS (macOS / XcodeGen)
+```bash
+cd ios
+xcodegen generate
+xcodebuild -project 109Hz.xcodeproj -scheme 109Hz -configuration Debug -sdk iphonesimulator test
+```
+
+---
+
+## Thiết lập ký OTA (GitHub Pages)
+
+Workflow [`.github/workflows/publish-ui-ota.yml`](.github/workflows/publish-ui-ota.yml) ký `manifest.json` bằng ECDSA P-256:
+
+1. Tạo cặp khoá ECDSA P-256:
+   ```bash
+   openssl ecparam -name prime256v1 -genkey -noout -out ota-private.pem
+   openssl ec -in ota-private.pem -pubout -out ota-public.pem
+   ```
+2. Thêm nội dung `ota-private.pem` vào GitHub Repository Secret tên `OTA_SIGNING_PRIVATE_KEY_PEM`.
+3. Cập nhật khoá công khai `ota-public.pem` vào `DEFAULT_OTA_PUBLIC_KEY_PEM` trong `OtaUiUpdater.kt` và `defaultPublicKeyPem` trong `OtaUpdater.swift`.
+
+---
+
+## Ghi nhận mã nguồn mở (Open-Source Attributions)
+
+Repo hiện chưa đính kèm file `LICENSE` riêng. Dự án sử dụng các thư viện mã nguồn mở sau:
+
+- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — cấp phép theo **GPL-3.0** (trích xuất metadata & luồng âm thanh trên Android).
+- **AndroidX Media3, Room, WebKit, Core, AppCompat** — Apache-2.0.
+- **OkHttp** — Apache-2.0.
+- **Kotlin Coroutines** — Apache-2.0.

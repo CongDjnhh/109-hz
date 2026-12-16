@@ -13,19 +13,20 @@ on:
         required: false
         default: "Cập nhật giao diện 109 Hz"
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
       - name: Package & sign ui-bundle.zip & manifest.json
@@ -43,8 +44,8 @@ jobs:
                       zf.write(f, arcname=f.relative_to(ui_dir).as_posix())
           sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
-          ver_file = ui_dir / "ui-version.txt"
-          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.2.1"
+          ver_file = Path("VERSION")
+          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.3.0"
           changed = subprocess.run(
               ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
               capture_output=True, text=True
@@ -96,8 +97,8 @@ jobs:
         env:
           OTA_NOTES: ${{ github.event.inputs.notes || 'Cập nhật giao diện 109 Hz' }}
           OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist_ota
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
