@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.ytaudio.offline.App
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.ui.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,13 +45,31 @@ class OfflineSyncService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentJob: Job? = null
     @Volatile private var activePlaylistId: String? = null
+    private val queueLock = Any()
+    private val pendingPlaylists = ArrayDeque<String?>()
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 (API 35+) enforces a 6h/24h runtime cap on dataSync FGS.
+        // Pause cleanly so tracks stay PENDING and .part files are preserved for Resume.
+        currentJob?.cancel()
+        currentJob = null
+        _syncState.value = _syncState.value.copy(
+            isRunning = false,
+            isPaused = true,
+            currentTitle = "Tạm dừng theo giới hạn nền Android — bấm Tiếp tục để tải tiếp"
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                synchronized(queueLock) { pendingPlaylists.clear() }
                 currentJob?.cancel()
+                currentJob = null
                 _syncState.value = SyncStatus()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -58,6 +77,7 @@ class OfflineSyncService : Service() {
             }
             ACTION_PAUSE -> {
                 currentJob?.cancel()
+                currentJob = null
                 _syncState.value = _syncState.value.copy(
                     isRunning = false,
                     isPaused = true,
@@ -69,80 +89,131 @@ class OfflineSyncService : Service() {
             }
         }
 
-        val playlistId = intent?.getStringExtra(EXTRA_PLAYLIST_ID) ?: activePlaylistId
-        activePlaylistId = playlistId
+        val requestedPlaylistId = intent?.getStringExtra(EXTRA_PLAYLIST_ID) ?: activePlaylistId
+        val shouldStartWorker: Boolean
+        synchronized(queueLock) {
+            val alreadyActive = currentJob?.isActive == true
+            if (alreadyActive) {
+                if (requestedPlaylistId != activePlaylistId && requestedPlaylistId !in pendingPlaylists) {
+                    pendingPlaylists.addLast(requestedPlaylistId)
+                }
+                shouldStartWorker = false
+            } else {
+                if (requestedPlaylistId !in pendingPlaylists) {
+                    pendingPlaylists.addLast(requestedPlaylistId)
+                }
+                shouldStartWorker = true
+            }
+        }
+
+        if (!shouldStartWorker) {
+            return START_NOT_STICKY
+        }
+
         startAsForeground("Đang chuẩn bị đồng bộ playlist offline...", 0, 0)
 
-        currentJob?.cancel()
         currentJob = serviceScope.launch {
             val repo = (application as App).repository
-            if (playlistId != null) {
-                repo.resetFailedForRetry(playlistId)
-            }
-            val pending = repo.getPendingTracks(playlistId)
-            if (pending.isEmpty()) {
-                _syncState.value = SyncStatus()
+            var lastPlaylistId: String? = null
+            var lastDone = 0
+            var lastTotal = 0
+
+            try {
+                while (true) {
+                    val playlistId = synchronized(queueLock) {
+                        if (pendingPlaylists.isEmpty()) null else pendingPlaylists.removeFirst()
+                    }
+                    if (playlistId == null && lastPlaylistId != null) {
+                        break
+                    }
+                    // Handle explicit null ("sync all") only once if it was actually queued
+                    val hasMore = synchronized(queueLock) { pendingPlaylists.isNotEmpty() }
+                    activePlaylistId = playlistId
+                    lastPlaylistId = playlistId
+
+                    if (playlistId != null) {
+                        repo.resetFailedForRetry(playlistId)
+                    }
+                    val pending = repo.getPendingTracks(playlistId)
+                    if (pending.isEmpty()) {
+                        if (!hasMore) break
+                        continue
+                    }
+
+                    val total = pending.size
+                    val doneCount = AtomicInteger(0)
+                    val semaphore = Semaphore(2)
+
+                    _syncState.value = SyncStatus(
+                        isRunning = true,
+                        isPaused = false,
+                        playlistId = playlistId,
+                        completedCount = 0,
+                        totalCount = total,
+                        currentTitle = pending.firstOrNull()?.title.orEmpty()
+                    )
+
+                    pending.map { track ->
+                        launch {
+                            semaphore.withPermit {
+                                _syncState.value = _syncState.value.copy(currentTitle = track.title)
+                                updateNotification(
+                                    "Đang lưu offline (${doneCount.get()}/$total): ${track.title}",
+                                    doneCount.get(),
+                                    total
+                                )
+                                val succeeded = cacheWithRetry(repo, track)
+                                if (succeeded) {
+                                    val finished = doneCount.incrementAndGet()
+                                    _syncState.value = _syncState.value.copy(completedCount = finished)
+                                    updateNotification("Đã lưu offline $finished/$total bài", finished, total)
+                                }
+                            }
+                        }
+                    }.joinAll()
+
+                    lastDone = doneCount.get()
+                    lastTotal = total
+
+                    val queueEmpty = synchronized(queueLock) { pendingPlaylists.isEmpty() }
+                    if (queueEmpty) break
+                }
+
+                _syncState.value = SyncStatus(
+                    isRunning = false,
+                    isPaused = false,
+                    playlistId = lastPlaylistId,
+                    completedCount = lastDone,
+                    totalCount = lastTotal
+                )
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
-                return@launch
+            } catch (ce: CancellationException) {
+                throw ce
             }
-
-            val total = pending.size
-            val doneCount = AtomicInteger(0)
-            val semaphore = Semaphore(2)
-
-            _syncState.value = SyncStatus(
-                isRunning = true,
-                isPaused = false,
-                playlistId = playlistId,
-                completedCount = 0,
-                totalCount = total,
-                currentTitle = pending.firstOrNull()?.title.orEmpty()
-            )
-
-            pending.map { track ->
-                launch {
-                    semaphore.withPermit {
-                        _syncState.value = _syncState.value.copy(currentTitle = track.title)
-                        updateNotification(
-                            "Đang lưu offline (${doneCount.get()}/$total): ${track.title}",
-                            doneCount.get(),
-                            total
-                        )
-                        cacheWithRetry(repo, track)
-                        val finished = doneCount.incrementAndGet()
-                        _syncState.value = _syncState.value.copy(completedCount = finished)
-                        updateNotification("Đã lưu offline $finished/$total bài", finished, total)
-                    }
-                }
-            }.joinAll()
-
-            _syncState.value = SyncStatus(
-                isRunning = false,
-                isPaused = false,
-                playlistId = playlistId,
-                completedCount = doneCount.get(),
-                totalCount = total
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
 
         return START_NOT_STICKY
     }
 
-    private suspend fun cacheWithRetry(
+    internal suspend fun cacheWithRetry(
         repo: com.ytaudio.offline.data.repository.MusicRepository,
         track: TrackEntity
-    ) {
+    ): Boolean {
         val backoffs = longArrayOf(2000L, 5000L)
         for (attempt in 0..backoffs.size) {
-            val res = runCatching { repo.cacheTrackOffline(track) }
-            if (res.isSuccess) return
-            if (attempt < backoffs.size) {
-                delay(backoffs[attempt])
+            try {
+                repo.cacheTrackOffline(track)
+                return true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (attempt < backoffs.size) {
+                    delay(backoffs[attempt])
+                }
             }
         }
+        return false
     }
 
     private fun startAsForeground(contentText: String, progress: Int, max: Int) {

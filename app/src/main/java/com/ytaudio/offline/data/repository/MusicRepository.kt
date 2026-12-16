@@ -165,6 +165,17 @@ class MusicRepository(
                 bitrateKbps = stream.bitrateKbps,
                 fileSizeBytes = audioFile.length()
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            // Paused or cancelled sync must leave the track PENDING, never FAILED
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                trackDao.updateCacheProgress(
+                    id = track.id,
+                    state = CacheState.PENDING,
+                    progress = 0,
+                    error = null
+                )
+            }
+            throw ce
         } catch (t: Throwable) {
             trackDao.updateCacheProgress(
                 id = track.id,

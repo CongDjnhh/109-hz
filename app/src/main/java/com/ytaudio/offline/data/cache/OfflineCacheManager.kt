@@ -2,13 +2,24 @@ package com.ytaudio.offline.data.cache
 
 import android.content.Context
 import com.ytaudio.offline.data.network.OkHttpDownloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 class OfflineCacheManager(context: Context) {
+
+    private val videoLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun lockFor(safeId: String): Mutex =
+        videoLocks.computeIfAbsent(safeId) { Mutex() }
 
     private val audioDir = File(context.filesDir, "offline_audio").apply {
         mkdirs()
@@ -28,94 +39,114 @@ class OfflineCacheManager(context: Context) {
     ): File = withContext(Dispatchers.IO) {
         val safeId = sanitizeId(videoId)
         val safeExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "m4a" }
-        val finalFile = File(audioDir, "$safeId.$safeExt")
-        if (finalFile.exists() && finalFile.length() > 0L) {
-            onProgress(100)
-            return@withContext finalFile
-        }
+        lockFor("audio_$safeId").withLock {
+            val finalFile = File(audioDir, "$safeId.$safeExt")
+            if (finalFile.exists() && finalFile.length() > 0L) {
+                onProgress(100)
+                return@withLock finalFile
+            }
 
-        val partFile = File(audioDir, "$safeId.$safeExt.part")
-        if (partFile.exists()) partFile.delete()
+            val partFile = File(audioDir, "$safeId.$safeExt.part")
+            var offset = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+            val client = OkHttpDownloader.instance.client
+            val chunkSize = 512L * 1024L
+            var totalBytes = -1L
+            var lastPct = -1
+            var retriedFromZero = false
 
-        val client = OkHttpDownloader.instance.client
-        val chunkSize = 512L * 1024L
-        var offset = 0L
-        var totalBytes = -1L
-        var lastPct = -1
-
-        var shouldContinue = true
-        FileOutputStream(partFile).use { output ->
-            val buffer = ByteArray(32 * 1024)
-            while (shouldContinue && (totalBytes < 0L || offset < totalBytes)) {
-                val rangeEnd = if (totalBytes > 0L) {
-                    minOf(offset + chunkSize - 1L, totalBytes - 1L)
-                } else {
-                    offset + chunkSize - 1L
-                }
-                val request = Request.Builder()
-                    .url(streamUrl)
-                    .header("User-Agent", OkHttpDownloader.USER_AGENT)
-                    .header("Range", "bytes=$offset-$rangeEnd")
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful && response.code != 206) {
-                        error("HTTP ${response.code} khi tải luồng âm thanh")
+            try {
+                var shouldContinue = true
+                val buffer = ByteArray(32 * 1024)
+                while (shouldContinue && (totalBytes < 0L || offset < totalBytes)) {
+                    currentCoroutineContext().ensureActive()
+                    val rangeEnd = if (totalBytes > 0L) {
+                        minOf(offset + chunkSize - 1L, totalBytes - 1L)
+                    } else {
+                        offset + chunkSize - 1L
                     }
-                    val body = response.body ?: error("Phản hồi luồng âm thanh trống")
+                    val request = Request.Builder()
+                        .url(streamUrl)
+                        .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                        .header("Range", "bytes=$offset-$rangeEnd")
+                        .build()
 
-                    if (response.code == 206) {
-                        val contentRange = response.header("Content-Range")
-                        val parsedTotal = contentRange?.substringAfter('/')?.toLongOrNull()
-                        if (parsedTotal != null && parsedTotal > 0L) {
-                            totalBytes = parsedTotal
+                    val call = client.newCall(request)
+                    call.execute().use { response ->
+                        if (response.code == 416 && offset > 0L && !retriedFromZero) {
+                            retriedFromZero = true
+                            partFile.delete()
+                            offset = 0L
+                            totalBytes = -1L
+                            return@use
                         }
-                    } else if (totalBytes < 0L) {
-                        totalBytes = body.contentLength()
-                    }
+                        if (!response.isSuccessful && response.code != 206) {
+                            error("HTTP ${response.code} khi tải luồng âm thanh")
+                        }
+                        val body = response.body ?: error("Phản hồi luồng âm thanh trống")
 
-                    var chunkCopied = 0L
-                    body.byteStream().use { input ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            offset += read
-                            chunkCopied += read
-                            if (totalBytes > 0L) {
-                                val pct = ((offset * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+                        val appendMode: Boolean
+                        if (response.code == 206) {
+                            val contentRange = response.header("Content-Range")
+                            val parsedTotal = contentRange?.substringAfter('/')?.toLongOrNull()
+                            if (parsedTotal != null && parsedTotal > 0L) {
+                                totalBytes = parsedTotal
+                            }
+                            appendMode = offset > 0L
+                        } else {
+                            // Server ignored Range header and sent full stream from byte 0
+                            offset = 0L
+                            totalBytes = body.contentLength()
+                            appendMode = false
+                        }
+
+                        var chunkCopied = 0L
+                        FileOutputStream(partFile, appendMode).use { output ->
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    offset += read
+                                    chunkCopied += read
+                                    if (totalBytes > 0L) {
+                                        val pct = ((offset * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            onProgress(pct)
+                                        }
+                                    }
                                 }
                             }
+                            output.flush()
+                        }
+
+                        if (response.code != 206 || chunkCopied == 0L) {
+                            shouldContinue = false
                         }
                     }
-
-                    if (response.code != 206 || chunkCopied == 0L) {
-                        shouldContinue = false
-                    }
                 }
+            } catch (ce: CancellationException) {
+                // Keep .part file intact so a later Resume continues from the saved offset
+                throw ce
             }
-            output.flush()
-        }
 
-        if (totalBytes > 0L && offset < totalBytes) {
-            partFile.delete()
-            error("Tải thiếu dữ liệu âm thanh ($offset/$totalBytes bytes)")
-        }
-        if (!partFile.exists() || partFile.length() < 1024L) {
-            partFile.delete()
-            error("Dữ liệu âm thanh tải về không hợp lệ")
-        }
+            if (totalBytes > 0L && offset < totalBytes) {
+                error("Tải thiếu dữ liệu âm thanh ($offset/$totalBytes bytes)")
+            }
+            if (!partFile.exists() || partFile.length() < 1024L) {
+                partFile.delete()
+                error("Dữ liệu âm thanh tải về không hợp lệ")
+            }
 
-        if (!partFile.renameTo(finalFile)) {
-            partFile.copyTo(finalFile, overwrite = true)
-            partFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            invalidateSizeCache()
+            onProgress(100)
+            finalFile
         }
-        invalidateSizeCache()
-        onProgress(100)
-        finalFile
     }
 
     suspend fun downloadThumbToPrivateCache(videoId: String, thumbUrl: String?): File? =
