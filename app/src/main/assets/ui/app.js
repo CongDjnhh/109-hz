@@ -349,6 +349,10 @@
   // Render full state from Native
   window.__onNativeState = function (s) {
     uiState.native = s;
+    document.getElementById("android-local-library-card").hidden =
+      !bridge() || typeof bridge().pickLocalAudio !== "function";
+    document.getElementById("android-library-backup-card").hidden =
+      !bridge() || typeof bridge().exportLibraryBackup !== "function" || typeof bridge().restoreLibraryBackup !== "function";
 
     if (s.toast) {
       showToast(s.toast);
