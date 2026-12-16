@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.ggpht.com https://appassets.androidplatform.net appassets: data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';" />
   <title>109 Hz</title>
   <link rel="stylesheet" href="styles.css" />
@@ -42,7 +42,7 @@
             <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
           </svg>
         </button>
-        <span class="pill-badge" id="ui-version-badge">3.1.0</span>
+        <span class="pill-badge" id="ui-version-badge">3.3.0</span>
       </div>
     </header>
 
@@ -247,14 +247,29 @@
         <div class="studio-card" id="theme-studio-card">
           <div class="card-row-head">
             <div>
-              <p class="kicker">THEME STUDIO · PHONG CÁCH ĐA ỨNG DỤNG</p>
+              <p class="kicker">THEME STUDIO · BẢNG MÀU HIỆN ĐẠI</p>
               <h2 class="card-heading">Bảng màu giao diện</h2>
             </div>
-            <span class="pill-badge" id="active-theme-badge">109 Hz Gold</span>
+            <span class="pill-badge" id="active-theme-badge">109 Hz Deep Forest</span>
           </div>
-          <p class="card-desc">Chọn nhanh 15 bảng màu lấy cảm hứng từ Spotify, Apple Music, TIDAL, YouTube Music, Qobuz, SoundCloud...</p>
+          <p class="card-desc">Chọn nhanh 21 bảng màu hiện đại, tối ưu độ tương phản WCAG AA cho nghe nhạc cả ngày lẫn đêm.</p>
           <div class="theme-rail" id="settings-theme-rail"></div>
-          <button type="button" class="btn-surface btn-full" id="btn-all-themes">Xem tất cả 15 bảng màu</button>
+          <button type="button" class="btn-surface btn-full" id="btn-all-themes">Xem tất cả 21 bảng màu</button>
+        </div>
+
+        <!-- Language Selector Card -->
+        <div class="studio-card" id="language-card">
+          <div class="card-row-head">
+            <div>
+              <p class="kicker">NGÔN NGỮ · LANGUAGE</p>
+              <h2 class="card-heading" data-i18n="settings_language">Ngôn ngữ hiển thị</h2>
+            </div>
+          </div>
+          <p class="card-desc" data-i18n="settings_language_desc">Chọn Tiếng Việt hoặc English cho giao diện 109 Hz.</p>
+          <div class="ota-btn-row">
+            <button type="button" class="btn-surface is-active" data-lang-btn="vi">Tiếng Việt</button>
+            <button type="button" class="btn-surface" data-lang-btn="en">English</button>
+          </div>
         </div>
 
         <!-- Audio DSP Studio -->
@@ -364,9 +379,9 @@
               <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
               <h2 class="card-heading">Phiên bản giao diện</h2>
             </div>
-            <span class="pill-badge" id="settings-version-pill">3.1.0</span>
+            <span class="pill-badge" id="settings-version-pill">3.3.0</span>
           </div>
-          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 3.1.0</p>
+          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 3.3.0</p>
 
           <div class="ota-btn-row">
             <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
@@ -539,6 +554,8 @@
 
   <div class="toast-pill" id="toast" hidden></div>
 
+  <script src="js/themes.js"></script>
+  <script src="js/i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

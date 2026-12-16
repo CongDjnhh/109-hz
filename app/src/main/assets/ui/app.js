@@ -12,23 +12,10 @@
 
   const SPEEDS = [1.0, 1.25, 1.5, 2.0, 0.75];
 
-  const THEMES = [
-    { id: "obsidian-gold", name: "109 Hz Offline", source: "Listening-first · Deep Forest", bg: "#0b1210", surface: "#111b18", surface2: "#192722", text: "#eff7f2", text2: "#aabbb1", text3: "#82958a", accent: "#98e3bd", accentDeep: "#56bd8b", btnFg: "#08120d", light: false },
-    { id: "spotify-emerald", name: "Spotify Emerald", source: "Spotify Dark", bg: "#121212", surface: "#181818", surface2: "#242424", text: "#ffffff", text2: "#b3b3b3", text3: "#9a9a9a", accent: "#1db954", accentDeep: "#169c46", btnFg: "#041208", light: false },
-    { id: "ytm-crimson", name: "YouTube Crimson", source: "YT Music OLED", bg: "#030303", surface: "#141414", surface2: "#212121", text: "#ffffff", text2: "#aaaaaa", text3: "#8f8f8f", accent: "#ff2d55", accentDeep: "#cc0029", btnFg: "#ffffff", light: false },
-    { id: "apple-ruby", name: "Apple Ruby", source: "Apple Music Dark", bg: "#0f0c10", surface: "#1b161d", surface2: "#261f29", text: "#f9f7fa", text2: "#b7aebc", text3: "#948b99", accent: "#fa243c", accentDeep: "#d61830", btnFg: "#ffffff", light: false },
-    { id: "tidal-cyan", name: "TIDAL Studio", source: "TIDAL HiFi", bg: "#000000", surface: "#111417", surface2: "#1a2026", text: "#f5f9fc", text2: "#9fb0bf", text3: "#8294a3", accent: "#00ffff", accentDeep: "#00b8c4", btnFg: "#001417", light: false },
-    { id: "qobuz-sapphire", name: "Qobuz Sapphire", source: "Qobuz Studio", bg: "#090f1a", surface: "#111a2b", surface2: "#19263d", text: "#f0f5ff", text2: "#9eb3d6", text3: "#7e95bd", accent: "#4e8ff7", accentDeep: "#2b6ee0", btnFg: "#041126", light: false },
-    { id: "soundcloud-ember", name: "SoundCloud Ember", source: "SoundCloud Dark", bg: "#111111", surface: "#1b1b1b", surface2: "#272422", text: "#f7f5f3", text2: "#b5aba4", text3: "#968c85", accent: "#ff5500", accentDeep: "#d44400", btnFg: "#ffffff", light: false },
-    { id: "deezer-violet", name: "Deezer Ultraviolet", source: "Deezer Flow", bg: "#0f0c14", surface: "#181322", surface2: "#231c31", text: "#f6f2fc", text2: "#b8add0", text3: "#968bb0", accent: "#a238ff", accentDeep: "#7b1fe0", btnFg: "#ffffff", light: false },
-    { id: "amazon-teal", name: "Amazon Teal", source: "Amazon Unlimited", bg: "#071316", surface: "#0e2025", surface2: "#152d34", text: "#eff9fb", text2: "#99bac2", text3: "#7e9ea6", accent: "#25d1da", accentDeep: "#14a7b0", btnFg: "#031518", light: false },
-    { id: "bandcamp-coastal", name: "Bandcamp Coastal", source: "Bandcamp Indie", bg: "#0e1416", surface: "#161f22", surface2: "#1f2b2f", text: "#f2f7f8", text2: "#a0b6bc", text3: "#83999f", accent: "#629aa9", accentDeep: "#477c8a", btnFg: "#061316", light: false },
-    { id: "rose-gold-hires", name: "Rose Gold Hi-Res", source: "Audiophile Copper", bg: "#100c0d", surface: "#1a1416", surface2: "#251c1f", text: "#fbf5f6", text2: "#bfa8ae", text3: "#9b858b", accent: "#e5a49b", accentDeep: "#c67c72", btnFg: "#170c0d", light: false },
-    { id: "amoled-mono", name: "AMOLED Pure Mono", source: "Monolith Minimal", bg: "#000000", surface: "#111111", surface2: "#1c1c1c", text: "#ffffff", text2: "#b0b0b0", text3: "#8f8f8f", accent: "#f3f3f5", accentDeep: "#c8c8ce", btnFg: "#000000", light: false },
-    { id: "cyberpunk-neon", name: "Neon Synthwave", source: "Night Drive", bg: "#080612", surface: "#130e24", surface2: "#1e1636", text: "#fbf6ff", text2: "#b7a6d4", text3: "#9483b5", accent: "#ff2e93", accentDeep: "#cc1972", btnFg: "#ffffff", light: false },
-    { id: "apple-light", name: "Apple Light Classic", source: "Apple Music Sáng", bg: "#f5f5f7", surface: "#ffffff", surface2: "#ebebf0", text: "#111116", text2: "#555562", text3: "#6b6b78", accent: "#fa243c", accentDeep: "#d61830", btnFg: "#ffffff", light: true },
-    { id: "paper-warm", name: "Vinyl Paper Warm", source: "Editorial Sáng", bg: "#f7f3eb", surface: "#fffdf8", surface2: "#efe7d8", text: "#1c1710", text2: "#5e5344", text3: "#756958", accent: "#9a6b2f", accentDeep: "#7a5220", btnFg: "#ffffff", light: true }
-  ];
+  const THEMES = (window.AppThemes && window.AppThemes.THEMES) || [];
+  const i18nT = function (key, vars) {
+    return window.AppI18n ? window.AppI18n.t(key, vars) : key;
+  };
 
   function hexToRgba(hex, alpha) {
     const clean = hex.replace("#", "");
@@ -40,7 +27,7 @@
   }
 
   function applyTheme(themeId, persist) {
-    const t = THEMES.find(function (x) { return x.id === themeId; }) || THEMES[0];
+    const t = window.AppThemes ? window.AppThemes.findTheme(themeId) : (THEMES[0] || {});
     uiState.activeThemeId = t.id;
     const root = document.documentElement.style;
     root.setProperty("--bg", t.bg);
@@ -91,7 +78,7 @@
       if (!modalBackdrop.hidden && uiState.themeModalOpen) {
         renderThemeGrid(modalBody);
       }
-      showToast("Đã đổi giao diện: " + t.name);
+      showToast(i18nT("theme_changed", { name: t.name }));
     });
     return btn;
   }
@@ -375,9 +362,6 @@
     }
     renderPlayer(uiState.native);
     renderCrossfade(uiState.native);
-    if (uiState.lyricsOpen) {
-      renderLyrics(uiState.native);
-    }
   };
 
   function renderLibraryAndMetadata(s) {
@@ -391,10 +375,10 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.2.1";
+    const ver = s.ota ? s.ota.activeVersion : "3.3.0";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
-    document.getElementById("library-storage-meta").textContent = "Kho ẩn: " + formatBytes(s.cacheBytes);
+    document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
 
     renderHome(s);
     renderPlaylists(s);
@@ -426,16 +410,13 @@
   window.__onNativeState = function (s) {
     renderLibraryAndMetadata(s);
     renderPlayer(s);
-    if (uiState.lyricsOpen) {
-      renderLyrics(s);
-    }
   };
 
   function getGreetingByHour() {
     const h = new Date().getHours();
-    if (h < 12) return "Chào buổi sáng";
-    if (h < 18) return "Chào buổi chiều";
-    return "Chào buổi tối";
+    if (h < 12) return i18nT("greeting_morning");
+    if (h < 18) return i18nT("greeting_afternoon");
+    return i18nT("greeting_evening");
   }
 
   function renderHome(s) {
@@ -1993,7 +1974,26 @@
     });
   }
 
-  // Boot: request native state or render luxury preview state in browser
+  if (window.AppI18n) {
+    window.AppI18n.applyDomTranslations();
+    document.querySelectorAll("[data-lang-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const lang = btn.getAttribute("data-lang-btn");
+        if (!lang) return;
+        window.AppI18n.setLang(lang);
+        if (uiState.native) renderHome(uiState.native);
+        showToast(i18nT("lang_changed"));
+      });
+    });
+  }
+
+  // Boot: request native state or render dev-only preview state when opened locally in a browser
+  const isDevPreview =
+    window.__109HZ_DEV__ === true ||
+    location.protocol === "file:" ||
+    location.hostname === "localhost" ||
+    location.hostname === "127.0.0.1";
+
   if (bridge()) {
     if (bridge().platform === "ios") {
       document.getElementById("android-local-library-card").hidden = true;
@@ -2004,7 +2004,7 @@
       if (npEqButton) npEqButton.hidden = true;
     }
     bridge().requestState();
-  } else {
+  } else if (isDevPreview) {
     window.__onNativeState({
       activePlaylistId: "PLG5bpInXG8Sc",
       isImporting: false,
