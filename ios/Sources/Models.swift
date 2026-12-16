@@ -84,7 +84,7 @@ struct DspState {
 
 struct OtaState {
     var manifestUrl: String = "https://congdjnhh.github.io/109-hz/manifest.json"
-    var activeVersion: String = "2.3.0"
+    var activeVersion: String = "3.1.0"
     var availableVersion: String? = nil
     var availableNotes: String = ""
     var isCustomBundleActive: Bool = false

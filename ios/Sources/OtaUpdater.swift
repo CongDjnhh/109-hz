@@ -3,7 +3,7 @@ import CryptoKit
 import Compression
 
 final class OtaUpdater {
-    static let bundledVersion = "2.3.0"
+    static let bundledVersion = "3.1.0"
     private let versionFile = AppPaths.otaUiDir.appendingPathComponent("ota-version.txt")
 
     var isCustomBundleActive: Bool {

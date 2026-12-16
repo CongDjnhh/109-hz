@@ -1,0 +1,93 @@
+name: Build 109 Hz Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - ".github/workflows/build-android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare stable release signing key
+        id: signing
+        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/109hz-release.jks"
+          echo "keystore_path=$RUNNER_TEMP/109hz-release.jks" >> "$GITHUB_OUTPUT"
+
+      - name: Build installable debug APK
+        run: ./gradlew --no-daemon assembleDebug -PciRunNumber="$GITHUB_RUN_NUMBER"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 109Hz-Android-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build signed release APK
+        if: ${{ steps.signing.outputs.keystore_path != '' }}
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease -PciRunNumber="$GITHUB_RUN_NUMBER"
+
+      - name: Upload signed APK artifact
+        if: ${{ steps.signing.outputs.keystore_path != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: 109Hz-Android-release-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish signed APK release
+        if: ${{ steps.signing.outputs.keystore_path != '' && github.event_name == 'push' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v3.1.0-${{ github.run_number }}
+          name: 109 Hz Android v3.1.0 (${{ github.run_number }})
+          generate_release_notes: true
+          files: app/build/outputs/apk/release/app-release.apk
+
+      - name: Explain signing setup when release secrets are missing
+        if: ${{ steps.signing.outputs.keystore_path == '' }}
+        run: |
+          echo "No stable Android signing key configured. The debug APK artifact is available for fresh installs only."
+          echo "Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD repository Actions secrets to publish upgradeable signed APK releases."

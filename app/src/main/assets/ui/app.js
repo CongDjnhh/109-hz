@@ -13,7 +13,7 @@
   const SPEEDS = [1.0, 1.25, 1.5, 2.0, 0.75];
 
   const THEMES = [
-    { id: "obsidian-gold", name: "109 Hz Gold", source: "109 Hz Signature", bg: "#0a0a0c", surface: "#121216", surface2: "#1a1a20", text: "#f3f3f5", text2: "#a5a5b0", text3: "#8c8c96", accent: "#dfb785", accentDeep: "#c5a059", btnFg: "#0a0a0c", light: false },
+    { id: "obsidian-gold", name: "109 Hz Offline", source: "Listening-first · Deep Forest", bg: "#0b1210", surface: "#111b18", surface2: "#192722", text: "#eff7f2", text2: "#aabbb1", text3: "#82958a", accent: "#98e3bd", accentDeep: "#56bd8b", btnFg: "#08120d", light: false },
     { id: "spotify-emerald", name: "Spotify Emerald", source: "Spotify Dark", bg: "#121212", surface: "#181818", surface2: "#242424", text: "#ffffff", text2: "#b3b3b3", text3: "#9a9a9a", accent: "#1db954", accentDeep: "#169c46", btnFg: "#041208", light: false },
     { id: "ytm-crimson", name: "YouTube Crimson", source: "YT Music OLED", bg: "#030303", surface: "#141414", surface2: "#212121", text: "#ffffff", text2: "#aaaaaa", text3: "#8f8f8f", accent: "#ff2d55", accentDeep: "#cc0029", btnFg: "#ffffff", light: false },
     { id: "apple-ruby", name: "Apple Ruby", source: "Apple Music Dark", bg: "#0f0c10", surface: "#1b161d", surface2: "#261f29", text: "#f9f7fa", text2: "#b7aebc", text3: "#948b99", accent: "#fa243c", accentDeep: "#d61830", btnFg: "#ffffff", light: false },
@@ -392,6 +392,18 @@
     const greetEl = document.getElementById("home-greeting");
     if (greetEl) greetEl.textContent = getGreetingByHour();
 
+    const playlists = s.playlists || [];
+    const cachedCount = Number((s.stats && s.stats.cachedCount) || playlists.reduce(function (sum, pl) {
+      return sum + Number(pl.cachedCount || 0);
+    }, 0));
+    const setMetric = function (id, value) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = value;
+    };
+    setMetric("offline-track-count", cachedCount.toLocaleString("vi-VN"));
+    setMetric("offline-playlist-count", playlists.length.toLocaleString("vi-VN"));
+    setMetric("offline-cache-size", formatBytes(Number(s.cacheBytes || 0)));
+
     const quickGrid = document.getElementById("home-quick-grid");
     if (quickGrid) {
       quickGrid.innerHTML = "";
@@ -406,7 +418,7 @@
           }
         });
       }
-      (s.playlists || []).slice(0, 6 - tiles.length).forEach(function (pl) {
+      playlists.slice(0, 6 - tiles.length).forEach(function (pl) {
         tiles.push({
           title: pl.title,
           thumb: pl.thumbnail,
@@ -1823,6 +1835,14 @@
       } else {
         switchTab("add");
       }
+    });
+  }
+
+  const btnHomeLibrary = document.getElementById("btn-home-library");
+  if (btnHomeLibrary) {
+    btnHomeLibrary.addEventListener("click", function () {
+      triggerHaptic("tick");
+      switchTab("library");
     });
   }
 

@@ -23,3 +23,23 @@ gradlew.bat testDebugUnitTest assembleDebug
 ```
 
 File `.apk` đầu ra: `app\build\outputs\apk\debug\app-debug.apk`.
+
+## APK Android tự động trên GitHub
+
+Workflow `.github/workflows/build-android-apk.yml` tự build APK debug cho mỗi cập nhật `main` và lưu trong GitHub Actions Artifacts. Để workflow phát hành APK release có thể cập nhật đè lên bản cài hiện tại, hãy cấu hình một khóa ký ổn định tại **Settings → Secrets and variables → Actions** của repository:
+
+- `ANDROID_KEYSTORE_BASE64`: nội dung file keystore đã mã hóa Base64.
+- `ANDROID_KEYSTORE_PASSWORD`: mật khẩu keystore.
+- `ANDROID_KEY_ALIAS`: alias của khóa.
+- `ANDROID_KEY_PASSWORD`: mật khẩu khóa.
+
+Workflow chỉ phát hành APK release khi đủ bốn secret. Giữ lại cùng keystore cho mọi phiên bản về sau; thay khóa sẽ khiến Android từ chối cập nhật đè và buộc người nghe gỡ ứng dụng trước khi cài bản mới. APK debug trong Artifacts dùng khóa debug của runner nên phù hợp để cài mới/thử nghiệm, không dùng làm đường nâng cấp ổn định.
+
+Nếu chưa có khóa ký, tạo một lần trên máy riêng tư rồi lưu an toàn:
+
+```powershell
+keytool -genkeypair -v -keystore 109hz-release.jks -alias 109hz -keyalg RSA -keysize 2048 -validity 10000
+$env:ANDROID_KEYSTORE_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('.\109hz-release.jks'))
+```
+
+Chép giá trị Base64 vào secret `ANDROID_KEYSTORE_BASE64`; nhập mật khẩu và alias vào ba secret còn lại. Không commit file `.jks` hoặc mật khẩu vào Git.
