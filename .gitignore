@@ -14,3 +14,9 @@ __pycache__/
 *.keystore
 109hz-release-secrets.txt
 .DS_Store
+
+web-tests/node_modules/
+web-tests/test-results/
+web-tests/playwright-report/
+ios/build/
+ios/109Hz.xcodeproj/
