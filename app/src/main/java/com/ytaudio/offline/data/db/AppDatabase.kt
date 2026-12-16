@@ -3,13 +3,12 @@ package com.ytaudio.offline.data.db
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ytaudio.offline.data.model.CacheState
@@ -34,7 +33,7 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): PlaylistEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(playlist: PlaylistEntity)
 
     @Query("DELETE FROM playlists WHERE id = :id")
@@ -70,10 +69,10 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE videoId = :videoId AND cacheState = 'CACHED' AND localAudioPath IS NOT NULL LIMIT 1")
     suspend fun findAnyCachedByVideoId(videoId: String): TrackEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(tracks: List<TrackEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(track: TrackEntity)
 
     @Query(
@@ -122,6 +121,12 @@ interface TrackDao {
 
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM tracks WHERE playlistId = :playlistId")
     suspend fun maxSortOrder(playlistId: String): Int
+
+    @Query("SELECT localAudioPath FROM tracks WHERE localAudioPath IS NOT NULL AND localAudioPath != ''")
+    suspend fun getAllReferencedAudioPaths(): List<String>
+
+    @Query("SELECT localThumbPath FROM tracks WHERE localThumbPath IS NOT NULL AND localThumbPath != ''")
+    suspend fun getAllReferencedThumbPaths(): List<String>
 }
 
 @Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 3, exportSchema = true)

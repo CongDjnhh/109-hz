@@ -156,6 +156,35 @@ class OfflineCacheManager(context: Context) {
         thumbPath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
     }
 
+    fun cleanupOrphanedFiles(
+        referencedAudioPaths: Set<String>,
+        referencedThumbPaths: Set<String>
+    ): Int {
+        val canonicalAudio = referencedAudioPaths.mapNotNull {
+            runCatching { File(it).canonicalPath }.getOrNull()
+        }.toSet()
+        val canonicalThumb = referencedThumbPaths.mapNotNull {
+            runCatching { File(it).canonicalPath }.getOrNull()
+        }.toSet()
+
+        var removed = 0
+        audioDir.listFiles()?.forEach { file ->
+            if (!file.isFile || file.name == ".nomedia" || file.name.endsWith(".part")) return@forEach
+            val cp = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+            if (cp !in canonicalAudio && file.delete()) {
+                removed++
+            }
+        }
+        thumbDir.listFiles()?.forEach { file ->
+            if (!file.isFile || file.name == ".nomedia") return@forEach
+            val cp = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+            if (cp !in canonicalThumb && file.delete()) {
+                removed++
+            }
+        }
+        return removed
+    }
+
     fun totalCacheBytes(): Long {
         val audioBytes = audioDir.listFiles()?.sumOf { it.length() } ?: 0L
         val thumbBytes = thumbDir.listFiles()?.sumOf { it.length() } ?: 0L

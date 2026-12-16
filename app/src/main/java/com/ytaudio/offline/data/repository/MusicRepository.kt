@@ -1,20 +1,25 @@
 package com.ytaudio.offline.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.ytaudio.offline.data.cache.OfflineCacheManager
 import com.ytaudio.offline.data.db.AppDatabase
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.AudioQualityPref
+import com.ytaudio.offline.data.network.ResolvedPlaylist
 import com.ytaudio.offline.data.network.YouTubeExtractor
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 class MusicRepository(
     context: Context,
     private val db: AppDatabase
 ) {
+    private val appContext = context.applicationContext
     private val playlistDao = db.playlistDao()
     private val trackDao = db.trackDao()
     private val prefs = context.getSharedPreferences("yt_offline_prefs", Context.MODE_PRIVATE)
@@ -49,14 +54,20 @@ class MusicRepository(
 
     suspend fun importYouTubeLink(rawUrl: String): PlaylistEntity {
         val resolved = YouTubeExtractor.resolveUrl(rawUrl)
+        return importResolvedPlaylist(resolved)
+    }
+
+    suspend fun importResolvedPlaylist(resolved: ResolvedPlaylist): PlaylistEntity = db.withTransaction {
         val existingPlaylist = playlistDao.getById(resolved.playlistId)
-        val existingTracks = trackDao.getTracksForPlaylist(resolved.playlistId).associateBy { it.videoId }
+        val existingList = trackDao.getTracksForPlaylist(resolved.playlistId)
+        val existingByVideoId = existingList.associateBy { it.videoId }
 
         val mergedTracks = resolved.tracks.mapIndexed { idx, item ->
-            val trackId = "${resolved.playlistId}__${item.videoId}"
-            val old = existingTracks[item.videoId]
+            val old = existingByVideoId[item.videoId]
+            val trackId = old?.id ?: "${resolved.playlistId}__${item.videoId}"
             val cachedElsewhere = if (old?.cacheState == CacheState.CACHED) old
             else trackDao.findAnyCachedByVideoId(item.videoId)
+            val anyElsewhere = old ?: cachedElsewhere ?: trackDao.findAnyByVideoId(item.videoId)
 
             val validCachedFile = cachedElsewhere?.localAudioPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
 
@@ -69,7 +80,7 @@ class MusicRepository(
                 artist = item.artist,
                 durationSec = item.durationSec,
                 thumbnailUrl = item.thumbnailUrl,
-                localThumbPath = cachedElsewhere?.localThumbPath,
+                localThumbPath = old?.localThumbPath ?: cachedElsewhere?.localThumbPath,
                 localAudioPath = validCachedFile?.absolutePath,
                 codecInfo = cachedElsewhere?.codecInfo,
                 bitrateKbps = cachedElsewhere?.bitrateKbps ?: 0,
@@ -77,22 +88,29 @@ class MusicRepository(
                 cacheProgress = if (validCachedFile != null) 100 else 0,
                 cacheState = if (validCachedFile != null) CacheState.CACHED else CacheState.PENDING,
                 sortOrder = if (resolved.playlistId == YouTubeExtractor.SINGLE_TRACKS_PLAYLIST_ID) {
-                    old?.sortOrder ?: (existingTracks.size + idx)
+                    old?.sortOrder ?: (existingByVideoId.size + idx)
                 } else {
                     idx
                 },
-                isFavorite = old?.isFavorite ?: cachedElsewhere?.isFavorite ?: false,
-                lastPlayedAt = old?.lastPlayedAt ?: cachedElsewhere?.lastPlayedAt ?: 0L,
-                playCount = old?.playCount ?: cachedElsewhere?.playCount ?: 0
+                isFavorite = old?.isFavorite ?: anyElsewhere?.isFavorite ?: false,
+                lastPlayedAt = maxOf(old?.lastPlayedAt ?: 0L, anyElsewhere?.lastPlayedAt ?: 0L),
+                playCount = maxOf(old?.playCount ?: 0, anyElsewhere?.playCount ?: 0),
+                lyricsSynced = old?.lyricsSynced ?: anyElsewhere?.lyricsSynced,
+                lyricsPlain = old?.lyricsPlain ?: anyElsewhere?.lyricsPlain
             )
         }
 
+        val resolvedVideoIds = resolved.tracks.mapTo(mutableSetOf()) { it.videoId }
         val finalTrackList = if (resolved.playlistId == YouTubeExtractor.SINGLE_TRACKS_PLAYLIST_ID) {
-            val combined = existingTracks.toMutableMap()
+            val combined = existingByVideoId.toMutableMap()
             mergedTracks.forEach { combined[it.videoId] = it }
             combined.values.sortedBy { it.sortOrder }
         } else {
-            mergedTracks
+            // Preserve tracks the user manually added to this playlist
+            val preservedUserTracks = existingList
+                .filter { it.videoId !in resolvedVideoIds }
+                .mapIndexed { extraIdx, tr -> tr.copy(sortOrder = mergedTracks.size + extraIdx) }
+            mergedTracks + preservedUserTracks
         }
 
         val playlist = PlaylistEntity(
@@ -111,7 +129,7 @@ class MusicRepository(
 
         playlistDao.upsert(playlist)
         trackDao.upsertAll(finalTrackList)
-        return playlist
+        playlist
     }
 
     suspend fun cacheTrackOffline(track: TrackEntity) {
@@ -195,6 +213,7 @@ class MusicRepository(
         if (other == null) {
             cacheManager.deleteAudioIfUnreferenced(oldAudio, oldThumb)
         }
+        cleanupOrphanedCacheFiles()
     }
 
     suspend fun resetFailedForRetry(playlistId: String) {
@@ -279,12 +298,12 @@ class MusicRepository(
         }
     }
 
-    suspend fun addTrackToPlaylist(sourceTrackId: String, targetPlaylistId: String): Boolean {
-        val src = trackDao.getById(sourceTrackId) ?: return false
-        val targetPl = playlistDao.getById(targetPlaylistId) ?: return false
+    suspend fun addTrackToPlaylist(sourceTrackId: String, targetPlaylistId: String): Boolean = db.withTransaction {
+        val src = trackDao.getById(sourceTrackId) ?: return@withTransaction false
+        val targetPl = playlistDao.getById(targetPlaylistId) ?: return@withTransaction false
         val newId = "${targetPlaylistId}_${src.videoId}"
         val existing = trackDao.getById(newId)
-        if (existing != null) return false
+        if (existing != null) return@withTransaction false
         val nextOrder = trackDao.maxSortOrder(targetPlaylistId) + 1
         trackDao.upsert(
             src.copy(
@@ -294,24 +313,28 @@ class MusicRepository(
             )
         )
         val count = trackDao.getTracksForPlaylist(targetPlaylistId).size
-        playlistDao.updateTrackCount(targetPlaylistId, count)
         if (targetPl.thumbnailUrl.isNullOrBlank() && !src.thumbnailUrl.isNullOrBlank()) {
             playlistDao.upsert(targetPl.copy(thumbnailUrl = src.thumbnailUrl, trackCount = count))
+        } else {
+            playlistDao.updateTrackCount(targetPlaylistId, count)
         }
-        return true
+        true
     }
 
     suspend fun removeTrackFromPlaylist(trackId: String) {
         val track = trackDao.getById(trackId) ?: return
         val oldAudio = track.localAudioPath
         val oldThumb = track.localThumbPath
-        trackDao.deleteById(trackId)
-        val count = trackDao.getTracksForPlaylist(track.playlistId).size
-        playlistDao.updateTrackCount(track.playlistId, count)
+        db.withTransaction {
+            trackDao.deleteById(trackId)
+            val count = trackDao.getTracksForPlaylist(track.playlistId).size
+            playlistDao.updateTrackCount(track.playlistId, count)
+        }
         val other = trackDao.findAnyCachedByVideoId(track.videoId)
         if (other == null) {
             cacheManager.deleteAudioIfUnreferenced(oldAudio, oldThumb)
         }
+        cleanupOrphanedCacheFiles()
     }
 
     suspend fun saveOnlineTrackToPlaylist(
@@ -383,6 +406,109 @@ class MusicRepository(
         return res
     }
 
+    suspend fun restoreLibraryBackup(raw: String): Pair<Int, Int> {
+        require(raw.length <= 10_000_000) { "File sao lưu quá lớn." }
+        val root = JSONObject(raw)
+        require(root.optString("format") == "109hz-library" && root.optInt("version") == 1) {
+            "File sao lưu không đúng định dạng."
+        }
+        val playlists = root.optJSONArray("playlists") ?: JSONArray()
+        val tracks = root.optJSONArray("tracks") ?: JSONArray()
+        require(playlists.length() <= 500 && tracks.length() <= 20_000) {
+            "File sao lưu vượt giới hạn."
+        }
+
+        // Validate all playlist and track entries before writing anything to Room
+        val playlistItems = (0 until playlists.length()).map { i ->
+            val o = playlists.getJSONObject(i)
+            val id = o.getString("id").trim()
+            require(id.isNotEmpty()) { "Playlist thiếu id hợp lệ." }
+            PlaylistEntity(
+                id = id,
+                sourceUrl = o.optString("sourceUrl"),
+                title = o.optString("title", "Playlist"),
+                uploader = o.optString("uploader"),
+                thumbnailUrl = o.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                trackCount = o.optInt("trackCount").coerceAtLeast(0),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis())
+            )
+        }
+        val backupPlaylistIds = playlistItems.mapTo(mutableSetOf()) { it.id }
+
+        val audioRoot = File(appContext.filesDir, "offline_audio").canonicalFile
+        val thumbRoot = File(appContext.filesDir, "offline_thumbs").canonicalFile
+        val parsedTracks = (0 until tracks.length()).map { i ->
+            val o = tracks.getJSONObject(i)
+            val id = o.getString("id").trim()
+            val playlistId = o.getString("playlistId").trim()
+            val videoId = o.getString("videoId").trim()
+            require(id.isNotEmpty() && playlistId.isNotEmpty() && videoId.isNotEmpty()) {
+                "Bài hát thứ $i thiếu định danh hợp lệ."
+            }
+            val path = o.optString("localAudioPath").takeIf { it.isNotBlank() && it != "null" }
+            val file = path?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+            val validFile = file?.takeIf {
+                it.path.startsWith(audioRoot.path + File.separator) && it.isFile && it.length() >= 1024L
+            }
+            val thumbPath = o.optString("localThumbPath").takeIf { it.isNotBlank() && it != "null" }
+            val thumbFile = thumbPath?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+            val validThumb = thumbFile?.takeIf {
+                it.path.startsWith(thumbRoot.path + File.separator) && it.isFile && it.length() > 0L
+            }
+            TrackEntity(
+                id = id,
+                playlistId = playlistId,
+                videoId = videoId,
+                sourceUrl = o.optString("sourceUrl"),
+                title = o.optString("title", "Bài hát"),
+                artist = o.optString("artist"),
+                durationSec = o.optLong("durationSec").coerceAtLeast(0L),
+                thumbnailUrl = o.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                localThumbPath = validThumb?.path,
+                localAudioPath = validFile?.path,
+                codecInfo = o.optString("codecInfo").takeIf { it.isNotBlank() && it != "null" },
+                bitrateKbps = o.optInt("bitrateKbps").coerceAtLeast(0),
+                fileSizeBytes = validFile?.length() ?: 0L,
+                cacheProgress = if (validFile != null) 100 else 0,
+                cacheState = if (validFile != null) CacheState.CACHED else CacheState.PENDING,
+                sortOrder = o.optInt("sortOrder"),
+                isFavorite = o.optBoolean("isFavorite"),
+                lastPlayedAt = o.optLong("lastPlayedAt").coerceAtLeast(0L),
+                playCount = o.optInt("playCount").coerceAtLeast(0),
+                lyricsSynced = o.optString("lyricsSynced").takeIf { it.isNotBlank() && it != "null" },
+                lyricsPlain = o.optString("lyricsPlain").takeIf { it.isNotBlank() && it != "null" }
+            )
+        }
+
+        db.withTransaction {
+            for (tr in parsedTracks) {
+                require(tr.playlistId in backupPlaylistIds || playlistDao.getById(tr.playlistId) != null) {
+                    "Bài hát '${tr.title}' tham chiếu playlist không tồn tại (${tr.playlistId})."
+                }
+            }
+            playlistItems.forEach { playlistDao.upsert(it) }
+            val mergedTracks = parsedTracks.map { tr ->
+                val existing = trackDao.getById(tr.id)
+                tr.copy(
+                    lyricsSynced = tr.lyricsSynced ?: existing?.lyricsSynced,
+                    lyricsPlain = tr.lyricsPlain ?: existing?.lyricsPlain
+                )
+            }
+            trackDao.upsertAll(mergedTracks)
+            val affectedPlaylists = (backupPlaylistIds + mergedTracks.map { it.playlistId }).toSet()
+            affectedPlaylists.forEach { pid ->
+                playlistDao.updateTrackCount(pid, trackDao.getTracksForPlaylist(pid).size)
+            }
+        }
+        return playlistItems.size to parsedTracks.size
+    }
+
+    suspend fun cleanupOrphanedCacheFiles(): Int {
+        val referencedAudio = trackDao.getAllReferencedAudioPaths().toSet()
+        val referencedThumbs = trackDao.getAllReferencedThumbPaths().toSet()
+        return cacheManager.cleanupOrphanedFiles(referencedAudio, referencedThumbs)
+    }
+
     suspend fun deletePlaylistAndCache(playlistId: String) {
         val tracks = trackDao.getTracksForPlaylist(playlistId)
         playlistDao.deleteById(playlistId)
@@ -395,5 +521,6 @@ class MusicRepository(
                 remaining.add(tr.videoId)
             }
         }
+        cleanupOrphanedCacheFiles()
     }
 }
