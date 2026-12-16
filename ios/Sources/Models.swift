@@ -14,6 +14,11 @@ enum AudioQualityPref: String, Codable {
     case DATA_SAVER
 }
 
+struct LyricsResult {
+    let syncedLyrics: String?
+    let plainLyrics: String?
+}
+
 struct PlaylistItem: Codable, Identifiable {
     let id: String
     var title: String

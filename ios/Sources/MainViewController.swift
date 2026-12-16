@@ -170,6 +170,49 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         case "resumeSync": library.resumeSync(playlistId: args.first as? String)
         case "deletePlaylist":
             if let id = args.first as? String { library.deletePlaylist(id) }
+        case "createPlaylist":
+            if let title = args.first as? String { library.createCustomPlaylist(title) }
+        case "renamePlaylist":
+            if let id = args[safe: 0] as? String, let title = args[safe: 1] as? String {
+                library.renamePlaylist(id, title)
+            }
+        case "addTrackToPlaylist":
+            if let trackId = args[safe: 0] as? String, let playlistId = args[safe: 1] as? String {
+                library.addTrackToPlaylist(trackId, playlistId)
+            }
+        case "removeTrackFromPlaylist":
+            if let trackId = args.first as? String { library.removeTrackFromPlaylist(trackId) }
+        case "searchOnline":
+            if let query = args.first as? String { library.searchOnline(query) }
+        case "clearSearchResults": library.clearSearchResults()
+        case "playOnlineSearchResult":
+            if let videoId = args[safe: 0] as? String,
+               let title = args[safe: 1] as? String,
+               let artist = args[safe: 2] as? String {
+                let duration = (args[safe: 3] as? NSNumber)?.intValue ?? 0
+                let thumb = (args[safe: 4] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                library.playOnlineSearchResult(videoId: videoId, title: title, artist: artist, durationSec: duration, thumbnailUrl: thumb)
+            }
+        case "saveOnlineTrack":
+            if let videoId = args[safe: 0] as? String,
+               let title = args[safe: 1] as? String,
+               let artist = args[safe: 2] as? String {
+                let duration = (args[safe: 3] as? NSNumber)?.intValue ?? 0
+                let thumb = (args[safe: 4] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let target = (args[safe: 5] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let download = (args[safe: 6] as? Bool) ?? false
+                library.saveOnlineTrack(videoId: videoId, title: title, artist: artist, durationSec: duration, thumbnailUrl: thumb, targetPlaylistId: target, downloadNow: download)
+            }
+        case "toggleFavoriteOnline":
+            if let videoId = args[safe: 0] as? String,
+               let title = args[safe: 1] as? String,
+               let artist = args[safe: 2] as? String {
+                let duration = (args[safe: 3] as? NSNumber)?.intValue ?? 0
+                let thumb = (args[safe: 4] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                library.toggleFavoriteOnline(videoId: videoId, title: title, artist: artist, durationSec: duration, thumbnailUrl: thumb)
+            }
+        case "fetchLyrics":
+            if let trackId = args.first as? String { library.fetchLyrics(trackId: trackId) }
         case "recacheTrack":
             if let id = args.first as? String { library.recacheTrack(id) }
         case "removeTrackCache":
@@ -219,6 +262,8 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         case "cycleRepeatMode": library.player.cycleRepeatMode()
         case "setPlaybackSpeed":
             if let sp = args.first as? NSNumber { library.player.setPlaybackSpeed(sp.floatValue) }
+        case "setCrossfadeSeconds":
+            if let seconds = args.first as? NSNumber { library.player.setCrossfadeSeconds(seconds.intValue) }
         case "setSleepTimer":
             if let mode = args.first as? String { library.player.setSleepTimer(mode: mode) }
         case "setAudioQuality":
@@ -257,10 +302,12 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
     (function() {
       const methods = [
         'requestState','clearToast','selectPlaylist','importLink','syncPlaylist','pauseSync','resumeSync',
-        'deletePlaylist','recacheTrack','removeTrackCache','playTrack','playAll','playNextInQueue',
+        'deletePlaylist','createPlaylist','renamePlaylist','addTrackToPlaylist','removeTrackFromPlaylist',
+        'searchOnline','clearSearchResults','playOnlineSearchResult','saveOnlineTrack','toggleFavoriteOnline','fetchLyrics',
+        'recacheTrack','removeTrackCache','playTrack','playAll','playNextInQueue',
         'togglePlayPause','skipNext','skipPrevious','seekTo','toggleSmartShuffle','toggleFavorite',
         'playCollection','jumpToQueueIndex','removeFromQueue','moveQueueItem','clearUpcomingQueue',
-        'haptic','setSystemTheme','cycleRepeatMode','setPlaybackSpeed','setSleepTimer','setDspEnabled',
+        'haptic','setSystemTheme','cycleRepeatMode','setPlaybackSpeed','setCrossfadeSeconds','setSleepTimer','setDspEnabled',
         'applyEqPreset','setEqBand','setBassBoost','setLoudnessGain','setAudioQuality','setOtaUrl',
         'checkAndApplyOta','resetUiToBundled'
       ];
@@ -273,6 +320,7 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
           });
         };
       });
+      bridge.platform = 'ios';
       window.NativeAudio = bridge;
     })();
     """

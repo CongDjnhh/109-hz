@@ -49,7 +49,7 @@ jobs:
           echo "keystore_path=$RUNNER_TEMP/109hz-release.jks" >> "$GITHUB_OUTPUT"
 
       - name: Build installable debug APK
-        run: ./gradlew --no-daemon assembleDebug -PciRunNumber="$GITHUB_RUN_NUMBER"
+        run: bash ./gradlew --no-daemon assembleDebug -PciRunNumber="$GITHUB_RUN_NUMBER"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -66,7 +66,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease -PciRunNumber="$GITHUB_RUN_NUMBER"
+        run: bash ./gradlew --no-daemon assembleRelease -PciRunNumber="$GITHUB_RUN_NUMBER"
 
       - name: Upload signed APK artifact
         if: ${{ steps.signing.outputs.keystore_path != '' }}

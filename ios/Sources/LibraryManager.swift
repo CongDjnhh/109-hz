@@ -14,8 +14,15 @@ final class LibraryManager {
     private(set) var sync = SyncStatus()
     private(set) var dsp = DspState()
     private(set) var otaState = OtaState()
+    private(set) var searchResults: [YouTubeSearchResult] = []
+    private(set) var isSearching = false
+    private(set) var lyricsLoading = false
+    private(set) var lyricsTrackId: String? = nil
+    private(set) var activeLyrics: LyricsResult? = nil
 
     private var syncTask: Task<Void, Never>? = nil
+    private var searchTask: Task<Void, Never>? = nil
+    private var lyricsTask: Task<Void, Never>? = nil
 
     init() {
         loadStore()
@@ -53,6 +60,168 @@ final class LibraryManager {
     func setToast(_ msg: String?) {
         toast = msg
         onStateChanged?()
+    }
+
+    func searchOnline(_ rawQuery: String) {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { searchResults = []; onStateChanged?(); return }
+        searchTask?.cancel()
+        isSearching = true
+        onStateChanged?()
+        searchTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let results = try await YouTubeClient.shared.searchVideos(query: query)
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    self.searchResults = results
+                    self.isSearching = false
+                    self.searchTask = nil
+                    if results.isEmpty { self.setToast("Không tìm thấy bài hát phù hợp.") }
+                    self.onStateChanged?()
+                }
+            } catch {
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    self.searchResults = []
+                    self.isSearching = false
+                    self.searchTask = nil
+                    self.setToast("Lỗi tìm kiếm: \(error.localizedDescription)")
+                    self.onStateChanged?()
+                }
+            }
+        }
+    }
+
+    func clearSearchResults() {
+        searchTask?.cancel()
+        searchTask = nil
+        searchResults = []
+        isSearching = false
+        onStateChanged?()
+    }
+
+    func playOnlineSearchResult(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?) {
+        let track = makeTrack(
+            id: "online_\(videoId)", playlistId: "single_tracks", videoId: videoId,
+            title: title, artist: artist, durationSec: durationSec, thumbnailUrl: thumbnailUrl
+        )
+        player.setQueueAndPlay(tracks: [track], startIndex: 0, shuffle: false)
+    }
+
+    func saveOnlineTrack(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?, targetPlaylistId: String?, downloadNow: Bool) {
+        let playlistId: String
+        if let target = targetPlaylistId, store.playlists.contains(where: { $0.id == target }) {
+            playlistId = target
+        } else {
+            playlistId = "single_tracks"
+            if !store.playlists.contains(where: { $0.id == playlistId }) {
+                store.playlists.insert(PlaylistItem(
+                    id: playlistId, title: "Nhạc lẻ đã lưu", uploader: "109 Hz",
+                    sourceUrl: "", thumbnailUrl: thumbnailUrl,
+                    createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+                ), at: 0)
+            }
+        }
+        let id = "\(playlistId)_\(videoId)"
+        if !store.tracks.contains(where: { $0.id == id }) {
+            store.tracks.append(makeTrack(
+                id: id, playlistId: playlistId, videoId: videoId, title: title,
+                artist: artist, durationSec: durationSec, thumbnailUrl: thumbnailUrl
+            ))
+        }
+        activePlaylistId = playlistId
+        saveStore()
+        onStateChanged?()
+        if downloadNow {
+            setToast("Đã lưu \"\(title)\" — đang tải để nghe offline.")
+            syncPlaylist(playlistId: playlistId)
+        } else {
+            setToast("Đã thêm bài vào playlist.")
+        }
+    }
+
+    func toggleFavoriteOnline(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?) {
+        var matching = store.tracks.indices.filter { store.tracks[$0].videoId == videoId }
+        if matching.isEmpty {
+            let id = "single_tracks_\(videoId)"
+            if !store.playlists.contains(where: { $0.id == "single_tracks" }) {
+                store.playlists.insert(PlaylistItem(
+                    id: "single_tracks", title: "Nhạc lẻ đã lưu", uploader: "109 Hz",
+                    sourceUrl: "", thumbnailUrl: thumbnailUrl,
+                    createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+                ), at: 0)
+            }
+            store.tracks.append(makeTrack(
+                id: id, playlistId: "single_tracks", videoId: videoId, title: title,
+                artist: artist, durationSec: durationSec, thumbnailUrl: thumbnailUrl
+            ))
+            matching = [store.tracks.count - 1]
+        }
+        let favorite = !matching.contains(where: { store.tracks[$0].isFavorite })
+        for index in store.tracks.indices where store.tracks[index].videoId == videoId {
+            store.tracks[index].isFavorite = favorite
+        }
+        saveStore()
+        setToast(favorite ? "Đã thêm vào Yêu thích." : "Đã bỏ khỏi Yêu thích.")
+    }
+
+    func fetchLyrics(trackId: String) {
+        guard let track = store.tracks.first(where: { $0.id == trackId }) ?? player.currentTrack else { return }
+        lyricsTask?.cancel()
+        lyricsLoading = true
+        lyricsTrackId = trackId
+        activeLyrics = nil
+        onStateChanged?()
+        lyricsTask = Task { [weak self] in
+            guard let self else { return }
+            var components = URLComponents(string: "https://lrclib.net/api/get")!
+            components.queryItems = [
+                URLQueryItem(name: "track_name", value: track.title),
+                URLQueryItem(name: "artist_name", value: track.artist),
+                URLQueryItem(name: "duration", value: String(track.durationSec))
+            ]
+            do {
+                var request = URLRequest(url: components.url!)
+                request.setValue("109Hz-iOS/3.1.0", forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw YouTubeError.networkError("Chưa tìm thấy lời bài hát.")
+                }
+                let lyrics = LyricsResult(
+                    syncedLyrics: json["syncedLyrics"] as? String,
+                    plainLyrics: json["plainLyrics"] as? String
+                )
+                await MainActor.run {
+                    guard !Task.isCancelled, self.lyricsTrackId == trackId else { return }
+                    self.activeLyrics = lyrics
+                    self.lyricsLoading = false
+                    self.lyricsTask = nil
+                    self.onStateChanged?()
+                }
+            } catch {
+                await MainActor.run {
+                    guard !Task.isCancelled, self.lyricsTrackId == trackId else { return }
+                    self.activeLyrics = nil
+                    self.lyricsLoading = false
+                    self.lyricsTask = nil
+                    self.setToast("Chưa tìm thấy lời bài hát này.")
+                    self.onStateChanged?()
+                }
+            }
+        }
+    }
+
+    private func makeTrack(id: String, playlistId: String, videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?) -> TrackItem {
+        TrackItem(
+            id: id, playlistId: playlistId, videoId: videoId, title: title, artist: artist,
+            durationSec: max(0, durationSec), thumbnailUrl: thumbnailUrl, localThumbFile: nil,
+            localAudioFile: nil, codecInfo: "", bitrateKbps: 0, fileSizeBytes: 0,
+            cacheProgress: 0, cacheState: .NOT_CACHED, isFavorite: false,
+            lastPlayedAt: 0, playCount: 0, errorMessage: nil
+        )
     }
 
     func selectPlaylist(_ id: String) {
@@ -368,12 +537,13 @@ final class LibraryManager {
 
     func deletePlaylist(_ playlistId: String) {
         let toRemove = store.tracks.filter { $0.playlistId == playlistId }
+        store.tracks.removeAll { $0.playlistId == playlistId }
         for tr in toRemove {
-            if let f = tr.localAudioFile {
+            if let f = tr.localAudioFile,
+               !store.tracks.contains(where: { $0.localAudioFile == f }) {
                 try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(f))
             }
         }
-        store.tracks.removeAll { $0.playlistId == playlistId }
         store.playlists.removeAll { $0.id == playlistId }
         if activePlaylistId == playlistId {
             activePlaylistId = store.playlists.first?.id
@@ -382,8 +552,96 @@ final class LibraryManager {
         setToast("Đã xóa playlist và bộ nhớ đệm.")
     }
 
+    func createCustomPlaylist(_ rawTitle: String) {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { setToast("Hãy nhập tên playlist."); return }
+        let id = "custom_\(UUID().uuidString.lowercased())"
+        store.playlists.insert(
+            PlaylistItem(
+                id: id,
+                title: title,
+                uploader: "109 Hz",
+                sourceUrl: "",
+                thumbnailUrl: nil,
+                createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+            ),
+            at: 0
+        )
+        activePlaylistId = id
+        saveStore()
+        setToast("Đã tạo playlist \"\(title)\".")
+    }
+
+    func renamePlaylist(_ playlistId: String, _ rawTitle: String) {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty,
+              let index = store.playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        store.playlists[index].title = title
+        saveStore()
+        setToast("Đã đổi tên playlist thành \"\(title)\".")
+    }
+
+    func addTrackToPlaylist(_ trackId: String, _ targetPlaylistId: String) {
+        guard let source = store.tracks.first(where: { $0.id == trackId }),
+              store.playlists.contains(where: { $0.id == targetPlaylistId }) else { return }
+        guard !store.tracks.contains(where: { $0.playlistId == targetPlaylistId && $0.videoId == source.videoId }) else {
+            setToast("Bài hát đã có trong playlist này.")
+            return
+        }
+        let copy = TrackItem(
+            id: "\(targetPlaylistId)_\(source.videoId)",
+            playlistId: targetPlaylistId,
+            videoId: source.videoId,
+            title: source.title,
+            artist: source.artist,
+            durationSec: source.durationSec,
+            thumbnailUrl: source.thumbnailUrl,
+            localThumbFile: source.localThumbFile,
+            localAudioFile: source.localAudioFile,
+            codecInfo: source.codecInfo,
+            bitrateKbps: source.bitrateKbps,
+            fileSizeBytes: source.fileSizeBytes,
+            cacheProgress: source.cacheProgress,
+            cacheState: source.cacheState,
+            isFavorite: source.isFavorite,
+            lastPlayedAt: source.lastPlayedAt,
+            playCount: source.playCount,
+            errorMessage: source.errorMessage
+        )
+        store.tracks.append(copy)
+        saveStore()
+        setToast("Đã thêm bài vào playlist.")
+    }
+
+    func removeTrackFromPlaylist(_ trackId: String) {
+        guard let index = store.tracks.firstIndex(where: { $0.id == trackId }) else { return }
+        let removed = store.tracks.remove(at: index)
+        player.removeTrackFromQueue(trackId: trackId)
+        if let file = removed.localAudioFile,
+           !store.tracks.contains(where: { $0.localAudioFile == file }) {
+            try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(file))
+        }
+        if let thumb = removed.localThumbFile,
+           !store.tracks.contains(where: { $0.localThumbFile == thumb }) {
+            try? FileManager.default.removeItem(at: AppPaths.thumbCacheDir.appendingPathComponent(thumb))
+        }
+        saveStore()
+        setToast("Đã xóa bài khỏi playlist.")
+    }
+
     func toggleFavorite(_ trackId: String) {
-        guard let target = store.tracks.first(where: { $0.id == trackId }) else { return }
+        guard let target = store.tracks.first(where: { $0.id == trackId }) else {
+            if trackId.hasPrefix("online_"), let current = player.currentTrack {
+                toggleFavoriteOnline(
+                    videoId: current.videoId,
+                    title: current.title,
+                    artist: current.artist,
+                    durationSec: current.durationSec,
+                    thumbnailUrl: current.thumbnailUrl
+                )
+            }
+            return
+        }
         let nextVal = !target.isFavorite
         for i in 0..<store.tracks.count where store.tracks[i].videoId == target.videoId {
             store.tracks[i].isFavorite = nextVal
@@ -439,7 +697,8 @@ final class LibraryManager {
     }
 
     func setAudioQuality(_ prefName: String) {
-        if let q = AudioQualityPref(rawValue: prefName) {
+        let normalized = prefName == "BEST_ORIGINAL" ? "ORIGINAL" : prefName
+        if let q = AudioQualityPref(rawValue: normalized) {
             store.audioQuality = q
             player.setQuality(q)
             saveStore()
@@ -531,7 +790,29 @@ final class LibraryManager {
         }
 
         let cur = player.currentTrack
-        let curEntity = cur.flatMap { c in store.tracks.first(where: { $0.id == c.id }) } ?? cur
+        let curEntity = cur.flatMap { c in
+            store.tracks.first(where: { $0.id == c.id })
+                ?? store.tracks.first(where: { $0.videoId == c.videoId })
+        } ?? cur
+        let onlineSearchArr: [[String: Any]] = searchResults.map { result in
+            let matching = store.tracks.filter { $0.videoId == result.videoId }
+            return [
+                "videoId": result.videoId,
+                "title": result.title,
+                "artist": result.artist,
+                "durationSec": result.durationSec,
+                "durationText": formatDurationSec(result.durationSec),
+                "thumbnail": result.thumbnailUrl ?? NSNull(),
+                "isCached": matching.contains(where: { $0.cacheState == .CACHED }),
+                "isFavorite": matching.contains(where: { $0.isFavorite })
+            ]
+        }
+        let lyricsObject: [String: Any] = [
+            "trackId": lyricsTrackId ?? NSNull(),
+            "isLoading": lyricsLoading,
+            "synced": activeLyrics?.syncedLyrics ?? NSNull(),
+            "plain": activeLyrics?.plainLyrics ?? NSNull()
+        ]
 
         let root: [String: Any] = [
             "activePlaylistId": activeId ?? NSNull(),
@@ -543,6 +824,9 @@ final class LibraryManager {
             "tracks": activeTracks.map(trackDict),
             "favorites": favTracks.map(trackDict),
             "history": histTracks.map(trackDict),
+            "searchResults": onlineSearchArr,
+            "isSearching": isSearching,
+            "lyrics": lyricsObject,
             "queue": queueArr,
             "currentQueueIndex": player.currentIndex,
             "sync": [
@@ -568,6 +852,7 @@ final class LibraryManager {
                 "smartShuffle": player.smartShuffle,
                 "repeatMode": player.repeatMode.rawValue,
                 "speed": Double(player.speed),
+                "crossfadeSec": player.crossfadeSeconds,
                 "sleepMode": player.sleepMode,
                 "sleepRemainingSec": player.sleepRemainingSec
             ],

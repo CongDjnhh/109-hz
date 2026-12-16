@@ -1891,6 +1891,12 @@
 
   // Boot: request native state or render luxury preview state in browser
   if (bridge()) {
+    if (bridge().platform === "ios") {
+      const dspCard = document.getElementById("dsp-card");
+      const npEqButton = document.getElementById("btn-np-eq");
+      if (dspCard) dspCard.hidden = true;
+      if (npEqButton) npEqButton.hidden = true;
+    }
     bridge().requestState();
   } else {
     window.__onNativeState({

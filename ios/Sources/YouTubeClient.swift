@@ -19,6 +19,14 @@ struct ParsedPlaylistResult {
     let tracks: [(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?)]
 }
 
+struct YouTubeSearchResult {
+    let videoId: String
+    let title: String
+    let artist: String
+    let durationSec: Int
+    let thumbnailUrl: String?
+}
+
 enum YouTubeError: LocalizedError {
     case invalidUrl
     case networkError(String)
@@ -98,6 +106,62 @@ final class YouTubeClient {
             }
         }
         throw lastError
+    }
+
+    func searchVideos(query: String, limit: Int = 20) async throws -> [YouTubeSearchResult] {
+        let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "query": query,
+            "context": ["client": [
+                "clientName": "WEB",
+                "clientVersion": "2.20240726.00.00",
+                "hl": "vi",
+                "gl": "VN"
+            ]]
+        ])
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw YouTubeError.networkError("Không tìm kiếm được (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        var renderers: [[String: Any]] = []
+        collectSearchVideoRenderers(from: json, into: &renderers)
+
+        var seen = Set<String>()
+        return renderers.compactMap { renderer in
+            guard let videoId = renderer["videoId"] as? String,
+                  !videoId.isEmpty,
+                  seen.insert(videoId).inserted,
+                  let title = extractText(renderer["title"]),
+                  !title.isEmpty else { return nil }
+            let artist = extractText(renderer["ownerText"]) ?? "YouTube"
+            let durationText = extractText(renderer["lengthText"]) ?? ""
+            let durationParts = durationText.split(separator: ":").compactMap { Int($0) }
+            let duration = durationParts.reduce(0) { $0 * 60 + $1 }
+            let thumbs = (renderer["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
+            let thumbnail = thumbs?.last?["url"] as? String ?? "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+            return YouTubeSearchResult(videoId: videoId, title: title, artist: artist, durationSec: duration, thumbnailUrl: thumbnail)
+        }.prefix(max(0, limit)).map { $0 }
+    }
+
+    private func collectSearchVideoRenderers(from node: Any, into renderers: inout [[String: Any]]) {
+        if let dict = node as? [String: Any] {
+            if let renderer = dict["videoRenderer"] as? [String: Any] {
+                renderers.append(renderer)
+            }
+            for value in dict.values {
+                collectSearchVideoRenderers(from: value, into: &renderers)
+            }
+        } else if let array = node as? [Any] {
+            for value in array {
+                collectSearchVideoRenderers(from: value, into: &renderers)
+            }
+        }
     }
 
     private func fetchPlayerWithClient(

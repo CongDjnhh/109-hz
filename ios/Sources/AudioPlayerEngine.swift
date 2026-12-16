@@ -28,12 +28,14 @@ final class AudioPlayerEngine: NSObject {
     private(set) var speed: Float = 1.0
     private(set) var sleepMode: String = "OFF"
     private(set) var sleepRemainingSec: Int = 0
+    private(set) var crossfadeSeconds: Int = 0
 
     private var sleepTimer: Timer?
     private var currentQuality: AudioQualityPref = .ORIGINAL
 
     override init() {
         super.init()
+        crossfadeSeconds = min(12, max(0, UserDefaults.standard.integer(forKey: "109hz_crossfade_seconds")))
         configureAudioSession()
         configureRemoteCommands()
         attachTimeObserver()
@@ -56,6 +58,24 @@ final class AudioPlayerEngine: NSObject {
 
     func setQuality(_ q: AudioQualityPref) {
         currentQuality = q
+    }
+
+    func setCrossfadeSeconds(_ seconds: Int) {
+        crossfadeSeconds = min(12, max(0, seconds))
+        UserDefaults.standard.set(crossfadeSeconds, forKey: "109hz_crossfade_seconds")
+        if crossfadeSeconds == 0 { player.volume = 1 }
+        onStateChanged?()
+    }
+
+    private func applyCrossfadeEnvelope(position: Double, duration: Double) {
+        let fade = Double(crossfadeSeconds)
+        guard fade > 0, duration > fade * 2, position.isFinite else {
+            player.volume = 1
+            return
+        }
+        let remaining = duration - position
+        let gain = min(1, max(0, min(position / fade, remaining / fade)))
+        player.volume = Float(gain)
     }
 
     private func configureAudioSession() {
@@ -116,6 +136,7 @@ final class AudioPlayerEngine: NSObject {
                 let dur = CMTimeGetSeconds(item.duration)
                 if dur.isFinite && dur > 0 {
                     self.durationMs = Int64(dur * 1000)
+                    self.applyCrossfadeEnvelope(position: pos, duration: dur)
                 }
             }
             let playingNow = (self.player.timeControlStatus == .playing)
@@ -180,6 +201,11 @@ final class AudioPlayerEngine: NSObject {
             if idx < currentIndex { currentIndex -= 1 }
             onStateChanged?()
         }
+    }
+
+    func removeTrackFromQueue(trackId: String) {
+        guard let index = queue.firstIndex(where: { $0.id == trackId }) else { return }
+        removeFromQueue(index)
     }
 
     func moveQueueItem(from: Int, to: Int) {
@@ -254,6 +280,7 @@ final class AudioPlayerEngine: NSObject {
             self?.handleTrackEnded()
         }
         configureAudioSession()
+        player.volume = crossfadeSeconds > 0 ? 0 : 1
         player.replaceCurrentItem(with: item)
         player.play()
         if speed != 1.0 {
