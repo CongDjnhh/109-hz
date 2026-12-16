@@ -20,11 +20,23 @@ final class LibraryManager {
     private(set) var lyricsTrackId: String? = nil
     private(set) var activeLyrics: LyricsResult? = nil
 
+    private let libraryFileURL: URL
+    private let audioDirURL: URL
+    private let thumbDirURL: URL
+    private(set) var lastCorruptBackupURL: URL? = nil
+
     private var syncTask: Task<Void, Never>? = nil
     private var searchTask: Task<Void, Never>? = nil
     private var lyricsTask: Task<Void, Never>? = nil
 
-    init() {
+    init(
+        libraryFileURL: URL = AppPaths.libraryFile,
+        audioDirURL: URL = AppPaths.audioCacheDir,
+        thumbDirURL: URL = AppPaths.thumbCacheDir
+    ) {
+        self.libraryFileURL = libraryFileURL
+        self.audioDirURL = audioDirURL
+        self.thumbDirURL = thumbDirURL
         loadStore()
         otaState.manifestUrl = store.otaManifestUrl
         otaState.activeVersion = ota.activeVersion
@@ -44,16 +56,45 @@ final class LibraryManager {
     }
 
     private func loadStore() {
-        guard let data = try? Data(contentsOf: AppPaths.libraryFile),
-              let decoded = try? JSONDecoder().decode(LibraryStoreData.self, from: data) else {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: libraryFileURL.path) else {
             return
         }
-        store = decoded
+        do {
+            let data = try Data(contentsOf: libraryFileURL)
+            let decoded = try JSONDecoder().decode(LibraryStoreData.self, from: data)
+            store = decoded
+            store.schemaVersion = LibraryStoreData.currentSchemaVersion
+        } catch {
+            print("[109Hz] Failed to load library store: \(error)")
+            backupCorruptLibraryFile()
+            toast = "Thư viện cũ bị lỗi định dạng và đã được sao lưu an toàn."
+        }
+    }
+
+    private func backupCorruptLibraryFile() {
+        let fm = FileManager.default
+        let ts = Int64(Date().timeIntervalSince1970)
+        let dir = libraryFileURL.deletingLastPathComponent()
+        let backupURL = dir.appendingPathComponent("library.corrupt.\(ts).json")
+        do {
+            if fm.fileExists(atPath: backupURL.path) {
+                try fm.removeItem(at: backupURL)
+            }
+            try fm.copyItem(at: libraryFileURL, to: backupURL)
+            lastCorruptBackupURL = backupURL
+        } catch {
+            print("[109Hz] Failed to back up corrupt library store: \(error)")
+        }
     }
 
     private func saveStore() {
-        if let data = try? JSONEncoder().encode(store) {
-            try? data.write(to: AppPaths.libraryFile, options: .atomic)
+        do {
+            store.schemaVersion = LibraryStoreData.currentSchemaVersion
+            let data = try JSONEncoder().encode(store)
+            try data.write(to: libraryFileURL, options: .atomic)
+        } catch {
+            print("[109Hz] Failed to save library store: \(error)")
         }
     }
 
@@ -522,34 +563,94 @@ final class LibraryManager {
     }
 
     func removeTrackCache(_ trackId: String) {
-        if let idx = store.tracks.firstIndex(where: { $0.id == trackId }) {
-            if let file = store.tracks[idx].localAudioFile {
-                try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(file))
+        guard let idx = store.tracks.firstIndex(where: { $0.id == trackId }) else { return }
+        let audioFile = store.tracks[idx].localAudioFile
+        let thumbFile = store.tracks[idx].localThumbFile
+
+        store.tracks[idx].localAudioFile = nil
+        store.tracks[idx].localThumbFile = nil
+        store.tracks[idx].fileSizeBytes = 0
+        store.tracks[idx].cacheProgress = 0
+        store.tracks[idx].cacheState = .NOT_CACHED
+
+        if let file = audioFile,
+           !store.tracks.contains(where: { $0.localAudioFile == file }) {
+            do {
+                try FileManager.default.removeItem(at: audioDirURL.appendingPathComponent(file))
+            } catch {
+                print("[109Hz] Failed to remove unreferenced audio \(file): \(error)")
             }
-            store.tracks[idx].localAudioFile = nil
-            store.tracks[idx].fileSizeBytes = 0
-            store.tracks[idx].cacheProgress = 0
-            store.tracks[idx].cacheState = .NOT_CACHED
-            saveStore()
-            setToast("Đã xóa file offline của bài hát.")
         }
+        if let thumb = thumbFile,
+           !store.tracks.contains(where: { $0.localThumbFile == thumb }) {
+            do {
+                try FileManager.default.removeItem(at: thumbDirURL.appendingPathComponent(thumb))
+            } catch {
+                print("[109Hz] Failed to remove unreferenced thumb \(thumb): \(error)")
+            }
+        }
+        _ = cleanupOrphanedFiles()
+        saveStore()
+        setToast("Đã xóa file offline của bài hát.")
     }
 
     func deletePlaylist(_ playlistId: String) {
+        if sync.playlistId == playlistId {
+            syncTask?.cancel()
+            syncTask = nil
+            sync.isRunning = false
+            sync.isPaused = false
+            sync.playlistId = nil
+            sync.currentTitle = ""
+        }
         let toRemove = store.tracks.filter { $0.playlistId == playlistId }
         store.tracks.removeAll { $0.playlistId == playlistId }
         for tr in toRemove {
+            player.removeTrackFromQueue(trackId: tr.id)
             if let f = tr.localAudioFile,
                !store.tracks.contains(where: { $0.localAudioFile == f }) {
-                try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(f))
+                try? FileManager.default.removeItem(at: audioDirURL.appendingPathComponent(f))
+            }
+            if let t = tr.localThumbFile,
+               !store.tracks.contains(where: { $0.localThumbFile == t }) {
+                try? FileManager.default.removeItem(at: thumbDirURL.appendingPathComponent(t))
             }
         }
         store.playlists.removeAll { $0.id == playlistId }
         if activePlaylistId == playlistId {
             activePlaylistId = store.playlists.first?.id
         }
+        _ = cleanupOrphanedFiles()
         saveStore()
         setToast("Đã xóa playlist và bộ nhớ đệm.")
+    }
+
+    @discardableResult
+    func cleanupOrphanedFiles() -> Int {
+        let fm = FileManager.default
+        let referencedAudio = Set(store.tracks.compactMap { $0.localAudioFile })
+        let referencedThumbs = Set(store.tracks.compactMap { $0.localThumbFile })
+        var removed = 0
+
+        if let audioFiles = try? fm.contentsOfDirectory(at: audioDirURL, includingPropertiesForKeys: nil) {
+            for url in audioFiles {
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") || name.hasSuffix(".part") { continue }
+                if !referencedAudio.contains(name) {
+                    if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+                }
+            }
+        }
+        if let thumbFiles = try? fm.contentsOfDirectory(at: thumbDirURL, includingPropertiesForKeys: nil) {
+            for url in thumbFiles {
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") { continue }
+                if !referencedThumbs.contains(name) {
+                    if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+                }
+            }
+        }
+        return removed
     }
 
     func createCustomPlaylist(_ rawTitle: String) {
@@ -619,12 +720,13 @@ final class LibraryManager {
         player.removeTrackFromQueue(trackId: trackId)
         if let file = removed.localAudioFile,
            !store.tracks.contains(where: { $0.localAudioFile == file }) {
-            try? FileManager.default.removeItem(at: AppPaths.audioCacheDir.appendingPathComponent(file))
+            try? FileManager.default.removeItem(at: audioDirURL.appendingPathComponent(file))
         }
         if let thumb = removed.localThumbFile,
            !store.tracks.contains(where: { $0.localThumbFile == thumb }) {
-            try? FileManager.default.removeItem(at: AppPaths.thumbCacheDir.appendingPathComponent(thumb))
+            try? FileManager.default.removeItem(at: thumbDirURL.appendingPathComponent(thumb))
         }
+        _ = cleanupOrphanedFiles()
         saveStore()
         setToast("Đã xóa bài khỏi playlist.")
     }

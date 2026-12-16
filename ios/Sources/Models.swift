@@ -47,13 +47,102 @@ struct TrackItem: Codable, Identifiable {
     var lastPlayedAt: Int64
     var playCount: Int
     var errorMessage: String?
+
+    init(
+        id: String,
+        playlistId: String,
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Int = 0,
+        thumbnailUrl: String? = nil,
+        localThumbFile: String? = nil,
+        localAudioFile: String? = nil,
+        codecInfo: String = "",
+        bitrateKbps: Int = 0,
+        fileSizeBytes: Int64 = 0,
+        cacheProgress: Int = 0,
+        cacheState: CacheState = .NOT_CACHED,
+        isFavorite: Bool = false,
+        lastPlayedAt: Int64 = 0,
+        playCount: Int = 0,
+        errorMessage: String? = nil
+    ) {
+        self.id = id
+        self.playlistId = playlistId
+        self.videoId = videoId
+        self.title = title
+        self.artist = artist
+        self.durationSec = durationSec
+        self.thumbnailUrl = thumbnailUrl
+        self.localThumbFile = localThumbFile
+        self.localAudioFile = localAudioFile
+        self.codecInfo = codecInfo
+        self.bitrateKbps = bitrateKbps
+        self.fileSizeBytes = fileSizeBytes
+        self.cacheProgress = cacheProgress
+        self.cacheState = cacheState
+        self.isFavorite = isFavorite
+        self.lastPlayedAt = lastPlayedAt
+        self.playCount = playCount
+        self.errorMessage = errorMessage
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        playlistId = try c.decode(String.self, forKey: .playlistId)
+        videoId = try c.decode(String.self, forKey: .videoId)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Bài hát"
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        durationSec = try c.decodeIfPresent(Int.self, forKey: .durationSec) ?? 0
+        thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
+        localThumbFile = try c.decodeIfPresent(String.self, forKey: .localThumbFile)
+        localAudioFile = try c.decodeIfPresent(String.self, forKey: .localAudioFile)
+        codecInfo = try c.decodeIfPresent(String.self, forKey: .codecInfo) ?? ""
+        bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps) ?? 0
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        cacheProgress = try c.decodeIfPresent(Int.self, forKey: .cacheProgress) ?? 0
+        cacheState = try c.decodeIfPresent(CacheState.self, forKey: .cacheState) ?? .NOT_CACHED
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        lastPlayedAt = try c.decodeIfPresent(Int64.self, forKey: .lastPlayedAt) ?? 0
+        playCount = try c.decodeIfPresent(Int.self, forKey: .playCount) ?? 0
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+    }
 }
 
 struct LibraryStoreData: Codable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int = LibraryStoreData.currentSchemaVersion
     var playlists: [PlaylistItem] = []
     var tracks: [TrackItem] = []
     var audioQuality: AudioQualityPref = .ORIGINAL
     var otaManifestUrl: String = "https://congdjnhh.github.io/109-hz/manifest.json"
+
+    init(
+        schemaVersion: Int = LibraryStoreData.currentSchemaVersion,
+        playlists: [PlaylistItem] = [],
+        tracks: [TrackItem] = [],
+        audioQuality: AudioQualityPref = .ORIGINAL,
+        otaManifestUrl: String = "https://congdjnhh.github.io/109-hz/manifest.json"
+    ) {
+        self.schemaVersion = schemaVersion
+        self.playlists = playlists
+        self.tracks = tracks
+        self.audioQuality = audioQuality
+        self.otaManifestUrl = otaManifestUrl
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? LibraryStoreData.currentSchemaVersion
+        playlists = try c.decodeIfPresent([PlaylistItem].self, forKey: .playlists) ?? []
+        tracks = try c.decodeIfPresent([TrackItem].self, forKey: .tracks) ?? []
+        audioQuality = try c.decodeIfPresent(AudioQualityPref.self, forKey: .audioQuality) ?? .ORIGINAL
+        otaManifestUrl = try c.decodeIfPresent(String.self, forKey: .otaManifestUrl)
+            ?? "https://congdjnhh.github.io/109-hz/manifest.json"
+    }
 }
 
 struct SyncStatus {
