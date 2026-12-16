@@ -45,7 +45,18 @@ jobs:
         id: signing
         if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/109hz-release.jks"
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            value="${!name}"
+            value="${value#${name}=}"
+            value="${value#\"}"
+            value="${value%\"}"
+            printf -v "$name" '%s' "$value"
+            export "$name"
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/109hz-release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/109hz-release.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null
           echo "keystore_path=$RUNNER_TEMP/109hz-release.jks" >> "$GITHUB_OUTPUT"
 
       - name: Build installable debug APK

@@ -33,6 +33,8 @@ Workflow `.github/workflows/build-android-apk.yml` tự build APK debug cho mỗ
 - `ANDROID_KEY_ALIAS`: alias của khóa.
 - `ANDROID_KEY_PASSWORD`: mật khẩu khóa.
 
+Trong trường **Value**, chỉ dán phần sau dấu `=` tương ứng trong file sao lưu; workflow cũng tự loại bỏ tiền tố tên biến nếu bạn dán nguyên cả dòng.
+
 Workflow chỉ phát hành APK release khi đủ bốn secret. Giữ lại cùng keystore cho mọi phiên bản về sau; thay khóa sẽ khiến Android từ chối cập nhật đè và buộc người nghe gỡ ứng dụng trước khi cài bản mới. APK debug trong Artifacts dùng khóa debug của runner nên phù hợp để cài mới/thử nghiệm, không dùng làm đường nâng cấp ổn định.
 
 Nếu chưa có khóa ký, tạo một lần trên máy riêng tư rồi lưu an toàn:
