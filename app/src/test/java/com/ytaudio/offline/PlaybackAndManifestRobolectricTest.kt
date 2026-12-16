@@ -152,6 +152,7 @@ class PlaybackAndManifestRobolectricTest {
             player.pause()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse("Expected playWhenReady=false after pause()", player.playWhenReady)
+            assertFalse("Playback ticker must not run while paused", service.isTickerActive)
         } finally {
             controller.destroy()
         }

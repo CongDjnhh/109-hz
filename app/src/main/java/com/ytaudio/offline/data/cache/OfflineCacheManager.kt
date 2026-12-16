@@ -113,6 +113,7 @@ class OfflineCacheManager(context: Context) {
             partFile.copyTo(finalFile, overwrite = true)
             partFile.delete()
         }
+        invalidateSizeCache()
         onProgress(100)
         finalFile
     }
@@ -151,9 +152,17 @@ class OfflineCacheManager(context: Context) {
             }.getOrNull()
         }
 
+    @Volatile
+    private var cachedTotalBytes: Long = -1L
+
+    fun invalidateSizeCache() {
+        cachedTotalBytes = -1L
+    }
+
     fun deleteAudioIfUnreferenced(audioPath: String?, thumbPath: String?) {
         audioPath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
         thumbPath?.let { File(it).takeIf { f -> f.exists() }?.delete() }
+        invalidateSizeCache()
     }
 
     fun cleanupOrphanedFiles(
@@ -182,13 +191,22 @@ class OfflineCacheManager(context: Context) {
                 removed++
             }
         }
+        if (removed > 0) invalidateSizeCache()
         return removed
     }
 
     fun totalCacheBytes(): Long {
+        val cached = cachedTotalBytes
+        if (cached >= 0L) return cached
+        return refreshTotalCacheBytes()
+    }
+
+    fun refreshTotalCacheBytes(): Long {
         val audioBytes = audioDir.listFiles()?.sumOf { it.length() } ?: 0L
         val thumbBytes = thumbDir.listFiles()?.sumOf { it.length() } ?: 0L
-        return audioBytes + thumbBytes
+        val total = audioBytes + thumbBytes
+        cachedTotalBytes = total
+        return total
     }
 
     fun clearAllCacheFiles() {

@@ -65,6 +65,8 @@ class PlaybackService : MediaSessionService() {
     private var sleepEndOfTrack: Boolean = false
     private var tickerJob: Job? = null
     private var crossfadeSec: Int = 0
+    val isTickerActive: Boolean
+        get() = tickerJob?.isActive == true
     private var baseHeadroomVolume: Float = 1.0f
 
     private val prefs by lazy {
@@ -143,8 +145,13 @@ class PlaybackService : MediaSessionService() {
                 if (isPlaying && _snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
                 }
+                if (isPlaying) {
+                    startPlaybackTicker(exo)
+                } else {
+                    stopPlaybackTicker()
+                    saveLastPosition()
+                }
                 emitSnapshot()
-                if (!isPlaying) saveLastPosition()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -209,22 +216,28 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(openAppIntent)
             .build()
 
+        emitSnapshot()
+    }
+
+    private fun startPlaybackTicker(exo: ExoPlayer) {
+        if (tickerJob?.isActive == true) return
         tickerJob = serviceScope.launch {
             var ticks = 0
-            while (true) {
-                if (exo.isPlaying || exo.playbackState == Player.STATE_READY) {
-                    applyCrossfadeEnvelope(exo)
-                    emitSnapshot()
-                    ticks++
-                    if (ticks % 12 == 0 && exo.isPlaying) {
-                        saveLastPosition()
-                    }
+            while (exo.isPlaying) {
+                applyCrossfadeEnvelope(exo)
+                emitSnapshot()
+                ticks++
+                if (ticks % 12 == 0) {
+                    saveLastPosition()
                 }
                 delay(250L)
             }
         }
+    }
 
-        emitSnapshot()
+    private fun stopPlaybackTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
     }
 
     @OptIn(UnstableApi::class)
