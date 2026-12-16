@@ -2,6 +2,7 @@ import Foundation
 
 final class LibraryManager {
     var onStateChanged: (() -> Void)?
+    var onPlaybackChanged: (() -> Void)?
     var onReloadWebView: (() -> Void)?
 
     let player = AudioPlayerEngine()
@@ -24,6 +25,7 @@ final class LibraryManager {
     private let audioDirURL: URL
     private let thumbDirURL: URL
     private(set) var lastCorruptBackupURL: URL? = nil
+    private var cachedTotalCacheBytes: Int64? = nil
 
     private var syncTask: Task<Void, Never>? = nil
     private var searchTask: Task<Void, Never>? = nil
@@ -46,6 +48,9 @@ final class LibraryManager {
 
         player.onStateChanged = { [weak self] in
             self?.onStateChanged?()
+        }
+        player.onPlaybackTick = { [weak self] in
+            self?.onPlaybackChanged?()
         }
         player.onTrackPlayed = { [weak self] trackId in
             self?.recordTrackPlayed(trackId: trackId)
@@ -270,10 +275,17 @@ final class LibraryManager {
         onStateChanged?()
     }
 
+    func invalidateCacheBytes() {
+        cachedTotalCacheBytes = nil
+    }
+
     func totalCacheBytes() -> Int64 {
+        if let cached = cachedTotalCacheBytes {
+            return cached
+        }
         let fm = FileManager.default
         var total: Int64 = 0
-        for dir in [AppPaths.audioCacheDir, AppPaths.thumbCacheDir] {
+        for dir in [audioDirURL, thumbDirURL] {
             if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
                 for f in files {
                     if let sz = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize {
@@ -282,7 +294,37 @@ final class LibraryManager {
                 }
             }
         }
+        cachedTotalCacheBytes = total
         return total
+    }
+
+    func buildPlaybackJson() -> String {
+        let cur = player.currentTrack
+        let curEntity = cur.flatMap { c in store.tracks.first(where: { $0.id == c.id }) } ?? cur
+        let dict: [String: Any] = [
+            "trackId": cur?.id ?? NSNull(),
+            "playlistId": cur?.playlistId ?? NSNull(),
+            "title": cur?.title ?? "",
+            "artist": cur?.artist ?? "",
+            "thumbnail": (curEntity.flatMap { thumbUrl(for: $0) }) ?? NSNull(),
+            "codecLabel": curEntity?.codecInfo ?? "",
+            "isOffline": curEntity?.cacheState == .CACHED,
+            "isFavorite": curEntity?.isFavorite ?? false,
+            "isPlaying": player.isPlaying,
+            "positionMs": player.positionMs,
+            "durationMs": player.durationMs,
+            "smartShuffle": player.smartShuffle,
+            "repeatMode": player.repeatMode.rawValue,
+            "speed": Double(player.speed),
+            "sleepMode": player.sleepMode,
+            "sleepRemainingSec": player.sleepRemainingSec,
+            "crossfadeSec": player.crossfadeSec
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
     }
 
     func importLink(_ rawUrl: String) {
@@ -650,6 +692,7 @@ final class LibraryManager {
                 }
             }
         }
+        if removed > 0 { invalidateCacheBytes() }
         return removed
     }
 

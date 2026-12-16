@@ -109,6 +109,9 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         library.onStateChanged = { [weak self] in
             self?.pushStateToWeb()
         }
+        library.onPlaybackChanged = { [weak self] in
+            self?.pushPlaybackToWeb()
+        }
         library.onReloadWebView = { [weak self] in
             self?.loadAppUi()
         }
@@ -157,11 +160,25 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
 
     private func pushStateToWeb() {
         let jsonStr = library.buildStateJson()
-        guard let quotedData = try? JSONSerialization.data(withJSONObject: [jsonStr]),
-              let quotedArr = String(data: quotedData, encoding: .utf8) else { return }
-        let js = "window.__onNativeState && window.__onNativeState(JSON.parse(\(quotedArr)[0]));"
-        DispatchQueue.main.async { [weak self] in
-            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let quotedData = try? JSONSerialization.data(withJSONObject: [jsonStr]),
+                  let quotedArr = String(data: quotedData, encoding: .utf8) else { return }
+            let js = "var __s = JSON.parse(\(quotedArr)[0]); if (window.__onLibrary) window.__onLibrary(__s); else if (window.__onNativeState) window.__onNativeState(__s);"
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    private func pushPlaybackToWeb() {
+        let jsonStr = library.buildPlaybackJson()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let quotedData = try? JSONSerialization.data(withJSONObject: [jsonStr]),
+                  let quotedArr = String(data: quotedData, encoding: .utf8) else { return }
+            let js = "window.__onPlayback && window.__onPlayback(JSON.parse(\(quotedArr)[0]));"
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
         }
     }
 

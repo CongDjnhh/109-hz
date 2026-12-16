@@ -11,6 +11,7 @@ enum RepeatMode: String {
 
 final class AudioPlayerEngine: NSObject {
     var onStateChanged: (() -> Void)?
+    var onPlaybackTick: (() -> Void)?
     var onTrackPlayed: ((String) -> Void)?
     var onToast: ((String) -> Void)?
 
@@ -128,6 +129,11 @@ final class AudioPlayerEngine: NSObject {
         let interval = CMTime(seconds: 0.5, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
+            let playingNow = (self.player.timeControlStatus == .playing)
+            let stateFlipped = (playingNow != self.isPlaying)
+            if !playingNow && !stateFlipped {
+                return
+            }
             let pos = CMTimeGetSeconds(time)
             if pos.isFinite && pos >= 0 {
                 self.positionMs = Int64(pos * 1000)
@@ -139,12 +145,15 @@ final class AudioPlayerEngine: NSObject {
                     self.applyCrossfadeEnvelope(position: pos, duration: dur)
                 }
             }
-            let playingNow = (self.player.timeControlStatus == .playing)
-            if playingNow != self.isPlaying {
+            if stateFlipped {
                 self.isPlaying = playingNow
             }
             self.updateNowPlayingInfo()
-            self.onStateChanged?()
+            if let tick = self.onPlaybackTick {
+                tick()
+            } else {
+                self.onStateChanged?()
+            }
         }
     }
 
