@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -21,8 +23,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import com.ytaudio.offline.App
 import com.ytaudio.offline.bridge.NativeAudioBridge
 import com.ytaudio.offline.data.network.YouTubeExtractor
+import com.ytaudio.offline.ota.OtaUiUpdater
 import java.io.File
 import java.io.FileInputStream
 import java.net.URLConnection
@@ -31,6 +35,14 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var bridge: NativeAudioBridge? = null
+    private val otaVerifyHandler = Handler(Looper.getMainLooper())
+    private val otaVerifyTimeoutRunnable = Runnable {
+        val ota = (application as App).otaUpdater
+        if (ota.isPendingVerification() && ota.rollbackFailedBundle()) {
+            webView.clearCache(true)
+            webView.loadUrl(APP_ENTRY_URL)
+        }
+    }
     private var topInsetDp = 24
     private var bottomInsetDp = 16
 
@@ -105,7 +117,8 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 injectSafeAreaInsets()
-                bridge?.requestState()
+                bridge?.pushCurrentState()
+                scheduleOtaVerificationCheck()
             }
         }
 
@@ -114,6 +127,7 @@ class MainActivity : AppCompatActivity() {
             webView = webView,
             onReloadWebUi = {
                 webView.post {
+                    scheduleOtaVerificationCheck()
                     webView.clearCache(true)
                     webView.loadUrl(APP_ENTRY_URL)
                 }
@@ -152,6 +166,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         handleShareIntent(intent)
+    }
+
+    private fun scheduleOtaVerificationCheck() {
+        otaVerifyHandler.removeCallbacks(otaVerifyTimeoutRunnable)
+        val ota = (application as App).otaUpdater
+        if (ota.isPendingVerification()) {
+            otaVerifyHandler.postDelayed(otaVerifyTimeoutRunnable, OtaUiUpdater.OTA_VERIFY_TIMEOUT_MS)
+        }
     }
 
     private fun injectSafeAreaInsets() {

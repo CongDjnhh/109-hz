@@ -296,9 +296,16 @@ class PlaybackAndManifestRobolectricTest {
     }
 
     @Test
-    fun `OtaUiUpdater defaults to CongDjnhh 109-hz Pages URL and applies real SHA256 UI zip over HTTP`() {
+    fun `OtaUiUpdater defaults to CongDjnhh 109-hz Pages URL and applies signed SHA256 UI zip over HTTP`() {
         val context = ApplicationProvider.getApplicationContext<App>()
-        val updater = OtaUiUpdater(context)
+        val kp = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val pubPem = "-----BEGIN PUBLIC KEY-----\n" +
+            java.util.Base64.getEncoder().encodeToString(kp.public.encoded) +
+            "\n-----END PUBLIC KEY-----"
+
+        val updater = OtaUiUpdater(context, allowDebugCustomUrls = true, publicKeyPem = pubPem)
         assertEquals("https://congdjnhh.github.io/109-hz/manifest.json", updater.state.value.manifestUrl)
         assertEquals(
             "https://congdjnhh.github.io/109-hz/manifest.json",
@@ -312,8 +319,15 @@ class PlaybackAndManifestRobolectricTest {
             )
         )
         val sha = sha256(zipBytes)
-        val newVersion = "2.1.2-test"
-        val manifestBytes = """{"version":"$newVersion","bundleUrl":"ui-bundle.zip","sha256":"$sha","notes":"Test OTA"}"""
+        val newVersion = "${OtaState.BUNDLED_VERSION}-ota.99"
+        val minNative = OtaState.BUNDLED_VERSION
+        val sigBytes = java.security.Signature.getInstance("SHA256withECDSA").run {
+            initSign(kp.private)
+            update(OtaUiUpdater.signingPayload(newVersion, sha, minNative))
+            sign()
+        }
+        val sigB64 = java.util.Base64.getEncoder().encodeToString(sigBytes)
+        val manifestBytes = """{"version":"$newVersion","bundleUrl":"ui-bundle.zip","sha256":"$sha","minNativeVersion":"$minNative","signature":"$sigB64","notes":"Test OTA"}"""
             .toByteArray(Charsets.UTF_8)
 
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))

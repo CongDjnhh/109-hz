@@ -50,11 +50,13 @@ class SmartShuffleAndOtaTest {
 
     @Test
     fun `ota manifest parser resolves relative bundle url and sha256`() {
-        val json = """{"version":"2.0.5","bundleUrl":"ui-bundle.zip","sha256":"abc123","notes":"Polish UI"}"""
+        val sha = "a".repeat(64)
+        val json = """{"version":"2.0.5","bundleUrl":"ui-bundle.zip","sha256":"$sha","minNativeVersion":"2.0.0","signature":"sig","notes":"Polish UI"}"""
         val manifest = OtaUiUpdater.parseManifest(json, "http://192.168.1.10:8088/manifest.json")
         assertEquals("2.0.5", manifest.version)
         assertEquals("http://192.168.1.10:8088/ui-bundle.zip", manifest.bundleUrl)
-        assertEquals("abc123", manifest.sha256)
+        assertEquals(sha, manifest.sha256)
+        assertEquals("2.0.0", manifest.minNativeVersion)
         assertEquals("Polish UI", manifest.notes)
     }
 

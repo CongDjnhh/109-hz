@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Enforced in OtaUiUpdater: HTTPS for public domains, HTTP permitted for dynamic LAN Wi-Fi IPs -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- Release builds forbid cleartext HTTP traffic -->
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

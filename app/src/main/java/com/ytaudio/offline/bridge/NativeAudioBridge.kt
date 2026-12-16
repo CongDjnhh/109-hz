@@ -568,6 +568,11 @@ class NativeAudioBridge(
 
     @JavascriptInterface
     fun requestState() {
+        ota.markCurrentBundleVerified()
+        pushCurrentState()
+    }
+
+    fun pushCurrentState() {
         scope.launch {
             pushStateToWeb(
                 buildStateJson(
