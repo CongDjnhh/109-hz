@@ -124,7 +124,7 @@ interface TrackDao {
     suspend fun maxSortOrder(playlistId: String): Int
 }
 
-@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 3, exportSchema = false)
+@Database(entities = [PlaylistEntity::class, TrackEntity::class], version = 3, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
