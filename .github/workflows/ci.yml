@@ -1,0 +1,108 @@
+name: CI (Android, Web UI, iOS)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android Test, Lint & Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests, lint, and debug build
+        run: bash ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+
+      - name: Upload Android test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+  web-ui:
+    name: Web UI Playwright Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright test dependencies
+        working-directory: web-tests
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+
+      - name: Run Web UI tests
+        working-directory: web-tests
+        run: npm test
+
+  ios:
+    name: iOS Simulator Build & XCTest
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Sync shared Web UI into iOS bundle
+        run: |
+          rm -rf ios/Resources/ui
+          mkdir -p ios/Resources/ui
+          cp -R app/src/main/assets/ui/* ios/Resources/ui/
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build and run iOS Simulator XCTests
+        working-directory: ios
+        run: |
+          DESTINATION=$(xcrun simctl list devices available iPhone | grep -m1 -oE '[0-9A-F-]{36}' || true)
+          if [ -n "$DESTINATION" ]; then
+            DEST_ARG="platform=iOS Simulator,id=${DESTINATION}"
+          else
+            DEST_ARG="generic/platform=iOS Simulator"
+          fi
+          xcodebuild \
+            -project 109Hz.xcodeproj \
+            -scheme 109Hz \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "$DEST_ARG" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test
