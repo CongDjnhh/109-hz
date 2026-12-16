@@ -74,9 +74,6 @@ jobs:
         if: ${{ steps.signing.outputs.keystore_path != '' }}
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: bash ./gradlew --no-daemon assembleRelease -PciRunNumber="$GITHUB_RUN_NUMBER"
 
       - name: Upload signed APK artifact
