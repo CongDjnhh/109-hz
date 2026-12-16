@@ -67,6 +67,7 @@ final class OneZeroNineHzTests: XCTestCase {
         XCTAssertEqual(decoded.tracks[0].cacheState, .NOT_CACHED)
     }
 
+    @MainActor
     func testCorruptLibraryStoreIsBackedUpBeforeOverwrite() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("109hz_corrupt_\(UUID().uuidString)", isDirectory: true)
@@ -88,6 +89,7 @@ final class OneZeroNineHzTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testRemoveTrackCachePreservesSharedFilesAndCleansOrphans() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("109hz_ref_\(UUID().uuidString)", isDirectory: true)
@@ -188,5 +190,67 @@ final class OneZeroNineHzTests: XCTestCase {
         let updater = OtaUpdater(otaDir: otaDir, bundledVersion: "3.2.1", allowDebugCustomUrls: false, publicKeyPem: pubPem)
         XCTAssertFalse(updater.isCustomBundleActive)
         XCTAssertEqual(updater.activeVersion, "3.2.1")
+    }
+
+    func testYouTubeContinuationTokenExtractionAndMultiPageCollection() {
+        let client = YouTubeClient.shared
+        let page1: [String: Any] = [
+            "contents": [
+                [
+                    "playlistVideoRenderer": [
+                        "videoId": "vid_001",
+                        "title": ["simpleText": "Track 1"],
+                        "shortBylineText": ["simpleText": "Artist A"],
+                        "lengthSeconds": "180"
+                    ]
+                ],
+                [
+                    "continuationItemRenderer": [
+                        "continuationEndpoint": [
+                            "continuationCommand": ["token": "NEXT_PAGE_TOKEN_123"]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        var found: [(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?)] = []
+        var seen = Set<String>()
+        client.collectPlaylistVideos(from: page1, into: &found, seen: &seen)
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(client.extractContinuationToken(from: page1), "NEXT_PAGE_TOKEN_123")
+    }
+
+    func testAudioPlayerPersistsRepeatSpeedAndRestoresQueueOnShuffleOff() {
+        UserDefaults.standard.removeObject(forKey: "109hz_repeat_mode")
+        UserDefaults.standard.removeObject(forKey: "109hz_playback_speed")
+
+        let engine = AudioPlayerEngine()
+        engine.cycleRepeatMode() // OFF -> ALL
+        engine.setPlaybackSpeed(1.5)
+
+        let restored = AudioPlayerEngine()
+        XCTAssertEqual(restored.repeatMode, .ALL)
+        XCTAssertEqual(restored.speed, 1.5, accuracy: 0.01)
+
+        let tracks = (1...5).map { i in
+            TrackItem(id: "t\(i)", playlistId: "p1", videoId: "v\(i)", title: "Song \(i)", artist: "Artist \(i)")
+        }
+        restored.setQueueAndPlay(tracks: tracks, startIndex: 0, shuffle: false)
+        restored.toggleSmartShuffle() // ON
+        XCTAssertTrue(restored.smartShuffle)
+        restored.toggleSmartShuffle() // OFF -> restores original order
+        XCTAssertFalse(restored.smartShuffle)
+        XCTAssertEqual(restored.queue.map(\.id), tracks.map(\.id))
+    }
+
+    func testExcludeFromBackupFlagApplied() throws {
+        let fm = FileManager.default
+        let tmpFile = fm.temporaryDirectory.appendingPathComponent("109hz_nobackup_\(UUID().uuidString).m4a")
+        try Data(repeating: 1, count: 1024).write(to: tmpFile)
+        defer { try? fm.removeItem(at: tmpFile) }
+
+        AppPaths.excludeFromBackup(tmpFile)
+        let values = try tmpFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 }

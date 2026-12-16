@@ -1,5 +1,64 @@
 import Foundation
 
+final class BackgroundAudioDownloader: NSObject, URLSessionDownloadDelegate {
+    static let shared = BackgroundAudioDownloader()
+
+    private let lock = NSLock()
+    private var continuations: [Int: CheckedContinuation<URL, Error>] = [:]
+    private lazy var session: URLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: "com.ytaudio.offline.ios.bgdownload")
+        cfg.isDiscretionary = false
+        cfg.sessionSendsLaunchEvents = true
+        cfg.timeoutIntervalForResource = 300
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    func download(from url: URL) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 120
+            let task = session.downloadTask(with: req)
+            lock.lock()
+            continuations[task.taskIdentifier] = continuation
+            lock.unlock()
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock()
+        let continuation = continuations.removeValue(forKey: downloadTask.taskIdentifier)
+        lock.unlock()
+        guard let continuation else { return }
+
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            continuation.resume(throwing: YouTubeError.networkError("Tải file thất bại (HTTP \(http.statusCode))"))
+            return
+        }
+
+        // Background download temp files are deleted as soon as this delegate returns,
+        // so copy/move to a staging file before resuming the async caller.
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bgdl_\(UUID().uuidString).m4a")
+        do {
+            try? FileManager.default.removeItem(at: staged)
+            try FileManager.default.moveItem(at: location, to: staged)
+            continuation.resume(returning: staged)
+        } catch {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error else { return }
+        lock.lock()
+        let continuation = continuations.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        continuation?.resume(throwing: error)
+    }
+}
+
+@MainActor
 final class LibraryManager {
     var onStateChanged: (() -> Void)?
     var onPlaybackChanged: (() -> Void)?
@@ -30,6 +89,7 @@ final class LibraryManager {
     private var syncTask: Task<Void, Never>? = nil
     private var searchTask: Task<Void, Never>? = nil
     private var lyricsTask: Task<Void, Never>? = nil
+    private var saveDebounceTask: Task<Void, Never>? = nil
 
     init(
         libraryFileURL: URL = AppPaths.libraryFile,
@@ -94,12 +154,23 @@ final class LibraryManager {
     }
 
     private func saveStore() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
         do {
             store.schemaVersion = LibraryStoreData.currentSchemaVersion
             let data = try JSONEncoder().encode(store)
             try data.write(to: libraryFileURL, options: .atomic)
         } catch {
             print("[109Hz] Failed to save library store: \(error)")
+        }
+    }
+
+    private func scheduleSaveStore() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveStore()
         }
     }
 
@@ -479,31 +550,28 @@ final class LibraryManager {
 
             for track in targets {
                 if Task.isCancelled { break }
-                await MainActor.run {
-                    let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
-                    self.sync.completedCount = done
-                    self.sync.totalCount = total
-                    self.sync.currentTitle = track.title
-                    self.updateTrack(id: track.id) { t in
-                        t.cacheState = .DOWNLOADING
-                        t.cacheProgress = 10
-                        t.errorMessage = nil
-                    }
+                let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
+                self.sync.completedCount = done
+                self.sync.totalCount = total
+                self.sync.currentTitle = track.title
+                self.updateTrack(id: track.id, persistImmediately: false) { t in
+                    t.cacheState = .DOWNLOADING
+                    t.cacheProgress = 10
+                    t.errorMessage = nil
                 }
                 await self.downloadSingleTrack(trackId: track.id)
             }
 
-            await MainActor.run {
-                let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
-                self.sync.completedCount = done
-                self.sync.totalCount = total
-                self.sync.isRunning = false
-                self.sync.currentTitle = ""
-                if !Task.isCancelled {
-                    self.setToast("Đã lưu offline \(done)/\(total) bài hát.")
-                } else {
-                    self.onStateChanged?()
-                }
+            let done = self.store.tracks.filter { $0.playlistId == playlistId && $0.cacheState == .CACHED }.count
+            self.sync.completedCount = done
+            self.sync.totalCount = total
+            self.sync.isRunning = false
+            self.sync.currentTitle = ""
+            self.saveStore()
+            if !Task.isCancelled {
+                self.setToast("Đã lưu offline \(done)/\(total) bài hát.")
+            } else {
+                self.onStateChanged?()
             }
         }
     }
@@ -522,33 +590,27 @@ final class LibraryManager {
     }
 
     private func downloadSingleTrack(trackId: String) async {
-        guard let track = await MainActor.run(body: { self.store.tracks.first(where: { $0.id == trackId }) }) else {
+        guard let track = self.store.tracks.first(where: { $0.id == trackId }) else {
             return
         }
         do {
-            let quality = await MainActor.run { self.store.audioQuality }
+            let quality = self.store.audioQuality
             let resolved = try await YouTubeClient.shared.resolveAudioStream(videoId: track.videoId, quality: quality)
 
-            await MainActor.run {
-                self.updateTrack(id: trackId) { t in
-                    t.cacheProgress = 35
-                    t.codecInfo = resolved.codec
-                    t.bitrateKbps = resolved.bitrateKbps
-                    if t.durationSec == 0 { t.durationSec = resolved.durationSec }
-                }
+            self.updateTrack(id: trackId, persistImmediately: false) { t in
+                t.cacheProgress = 35
+                t.codecInfo = resolved.codec
+                t.bitrateKbps = resolved.bitrateKbps
+                if t.durationSec == 0 { t.durationSec = resolved.durationSec }
             }
 
-            var req = URLRequest(url: resolved.url)
-            req.timeoutInterval = 120
-            let (tmpUrl, resp) = try await URLSession.shared.download(for: req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                throw YouTubeError.networkError("Tải file thất bại")
-            }
+            let tmpUrl = try await BackgroundAudioDownloader.shared.download(from: resolved.url)
 
             let fileName = "\(track.videoId).m4a"
-            let dstUrl = AppPaths.audioCacheDir.appendingPathComponent(fileName)
+            let dstUrl = audioDirURL.appendingPathComponent(fileName)
             try? FileManager.default.removeItem(at: dstUrl)
             try FileManager.default.moveItem(at: tmpUrl, to: dstUrl)
+            AppPaths.excludeFromBackup(dstUrl)
 
             let size = (try? FileManager.default.attributesOfItem(atPath: dstUrl.path)[.size] as? Int64) ?? 0
             guard size >= 1024 else {
@@ -560,40 +622,48 @@ final class LibraryManager {
             if let thumbStr = track.thumbnailUrl ?? resolved.thumbnailUrl, let tUrl = URL(string: thumbStr) {
                 if let (tData, _) = try? await URLSession.shared.data(from: tUrl), tData.count > 256 {
                     let tf = "\(track.videoId).jpg"
-                    let tDst = AppPaths.thumbCacheDir.appendingPathComponent(tf)
+                    let tDst = thumbDirURL.appendingPathComponent(tf)
                     try? tData.write(to: tDst, options: .atomic)
+                    AppPaths.excludeFromBackup(tDst)
                     thumbFile = tf
                 }
             }
 
-            await MainActor.run {
-                self.updateTrack(id: trackId) { t in
-                    t.localAudioFile = fileName
-                    t.localThumbFile = thumbFile ?? t.localThumbFile
-                    t.fileSizeBytes = size
-                    t.cacheProgress = 100
-                    t.cacheState = .CACHED
-                    t.errorMessage = nil
-                }
-                if let updated = self.store.tracks.first(where: { $0.id == trackId }) {
-                    self.player.updateTrackMetadata(updated)
-                }
+            invalidateCacheBytes()
+            self.updateTrack(id: trackId, persistImmediately: true) { t in
+                t.localAudioFile = fileName
+                t.localThumbFile = thumbFile ?? t.localThumbFile
+                t.fileSizeBytes = size
+                t.cacheProgress = 100
+                t.cacheState = .CACHED
+                t.errorMessage = nil
+            }
+            if let updated = self.store.tracks.first(where: { $0.id == trackId }) {
+                self.player.updateTrackMetadata(updated)
+            }
+        } catch is CancellationError {
+            self.updateTrack(id: trackId, persistImmediately: false) { t in
+                t.cacheState = .QUEUED
+                t.cacheProgress = 0
+                t.errorMessage = nil
             }
         } catch {
-            await MainActor.run {
-                self.updateTrack(id: trackId) { t in
-                    t.cacheState = .FAILED
-                    t.cacheProgress = 0
-                    t.errorMessage = error.localizedDescription
-                }
+            self.updateTrack(id: trackId, persistImmediately: true) { t in
+                t.cacheState = .FAILED
+                t.cacheProgress = 0
+                t.errorMessage = error.localizedDescription
             }
         }
     }
 
-    private func updateTrack(id: String, _ mutate: (inout TrackItem) -> Void) {
+    private func updateTrack(id: String, persistImmediately: Bool = true, _ mutate: (inout TrackItem) -> Void) {
         if let idx = store.tracks.firstIndex(where: { $0.id == id }) {
             mutate(&store.tracks[idx])
-            saveStore()
+            if persistImmediately {
+                saveStore()
+            } else {
+                scheduleSaveStore()
+            }
             onStateChanged?()
         }
     }
@@ -817,7 +887,7 @@ final class LibraryManager {
             setToast("Playlist chưa có bài hát nào.")
             return
         }
-        player.setQueueAndPlay(tracks: list, startIndex: 0, shuffle: useSmartShuffle)
+        player.setQueueAndPlay(tracks: list, startIndex: useSmartShuffle ? nil : 0, shuffle: useSmartShuffle)
     }
 
     func playCollection(kind: String, startTrackId: String?, useSmartShuffle: Bool) {
@@ -831,7 +901,8 @@ final class LibraryManager {
             setToast("Danh sách này chưa có bài hát nào.")
             return
         }
-        let startIdx = startTrackId.flatMap { id in list.firstIndex(where: { $0.id == id }) } ?? 0
+        let explicitIdx = startTrackId.flatMap { id in list.firstIndex(where: { $0.id == id }) }
+        let startIdx = explicitIdx ?? (useSmartShuffle ? nil : 0)
         player.setQueueAndPlay(tracks: list, startIndex: startIdx, shuffle: useSmartShuffle)
     }
 

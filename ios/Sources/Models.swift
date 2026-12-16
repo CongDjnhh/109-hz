@@ -187,6 +187,13 @@ struct OtaState {
 }
 
 enum AppPaths {
+    static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = base.appendingPathComponent("109Hz", isDirectory: true)
@@ -197,12 +204,14 @@ enum AppPaths {
     static var audioCacheDir: URL {
         let dir = appSupportDir.appendingPathComponent("audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        excludeFromBackup(dir)
         return dir
     }
 
     static var thumbCacheDir: URL {
         let dir = appSupportDir.appendingPathComponent("thumbs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        excludeFromBackup(dir)
         return dir
     }
 

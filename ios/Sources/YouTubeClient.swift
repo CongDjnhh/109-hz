@@ -43,6 +43,56 @@ enum YouTubeError: LocalizedError {
     }
 }
 
+struct InnertubeClientProfile {
+    let name: String
+    let version: String
+    let userAgent: String
+    let osName: String
+    let osVersion: String
+}
+
+enum InnertubeConfig {
+    static let playerEndpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+    static let browseEndpoint = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")!
+    static let searchEndpoint = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
+
+    static let webUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+    static let webClientVersion = "2.20250301.00.00"
+    static let hl = "vi"
+    static let gl = "VN"
+
+    static var webContext: [String: Any] {
+        [
+            "client": [
+                "clientName": "WEB",
+                "clientVersion": webClientVersion,
+                "hl": hl,
+                "gl": gl
+            ]
+        ]
+    }
+
+    // Prefer IOS client first because it returns clean M4A/AAC streams playable natively on AVPlayer
+    static let playerClients: [InnertubeClientProfile] = [
+        InnertubeClientProfile(
+            name: "IOS",
+            version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            osName: "iPhone",
+            osVersion: "18.3.2.22D82"
+        ),
+        InnertubeClientProfile(
+            name: "ANDROID",
+            version: "20.10.38",
+            userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip",
+            osName: "Android",
+            osVersion: "15"
+        )
+    ]
+
+    static let maxPlaylistContinuationPages = 20
+}
+
 final class YouTubeClient {
     static let shared = YouTubeClient()
     private let session: URLSession
@@ -89,14 +139,8 @@ final class YouTubeClient {
     }
 
     func resolveAudioStream(videoId: String, quality: AudioQualityPref) async throws -> ResolvedAudioStream {
-        // Prefer IOS Innertube client first because it returns clean M4A/AAC streams playable natively on AVPlayer
-        let clients: [(name: String, version: String, ua: String, osName: String, osVersion: String)] = [
-            ("IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)", "iPhone", "17.5.1.21F90"),
-            ("ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip", "Android", "14")
-        ]
-
         var lastError: Error = YouTubeError.noAudioStream
-        for client in clients {
+        for client in InnertubeConfig.playerClients {
             do {
                 if let stream = try await fetchPlayerWithClient(videoId: videoId, client: client, quality: quality) {
                     return stream
@@ -109,19 +153,13 @@ final class YouTubeClient {
     }
 
     func searchVideos(query: String, limit: Int = 20) async throws -> [YouTubeSearchResult] {
-        let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
-        var req = URLRequest(url: endpoint)
+        var req = URLRequest(url: InnertubeConfig.searchEndpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue(InnertubeConfig.webUserAgent, forHTTPHeaderField: "User-Agent")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "query": query,
-            "context": ["client": [
-                "clientName": "WEB",
-                "clientVersion": "2.20240726.00.00",
-                "hl": "vi",
-                "gl": "VN"
-            ]]
+            "context": InnertubeConfig.webContext
         ])
 
         let (data, response) = try await session.data(for: req)
@@ -166,14 +204,13 @@ final class YouTubeClient {
 
     private func fetchPlayerWithClient(
         videoId: String,
-        client: (name: String, version: String, ua: String, osName: String, osVersion: String),
+        client: InnertubeClientProfile,
         quality: AudioQualityPref
     ) async throws -> ResolvedAudioStream? {
-        let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
-        var req = URLRequest(url: endpoint)
+        var req = URLRequest(url: InnertubeConfig.playerEndpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(client.ua, forHTTPHeaderField: "User-Agent")
+        req.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
 
         let body: [String: Any] = [
             "videoId": videoId,
@@ -183,8 +220,8 @@ final class YouTubeClient {
                     "clientVersion": client.version,
                     "osName": client.osName,
                     "osVersion": client.osVersion,
-                    "hl": "vi",
-                    "gl": "VN"
+                    "hl": InnertubeConfig.hl,
+                    "gl": InnertubeConfig.gl
                 ]
             ],
             "contentCheckOk": true,
@@ -267,50 +304,49 @@ final class YouTubeClient {
     }
 
     func fetchPlaylist(playlistId: String) async throws -> ParsedPlaylistResult {
-        let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")!
-        var req = URLRequest(url: endpoint)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-
         let browseId = playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
-        let body: [String: Any] = [
+        let firstJson = try await postBrowse(payload: [
             "browseId": browseId,
-            "context": [
-                "client": [
-                    "clientName": "WEB",
-                    "clientVersion": "2.20240726.00.00",
-                    "hl": "vi",
-                    "gl": "VN"
-                ]
-            ]
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw YouTubeError.networkError("HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
-
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw YouTubeError.emptyPlaylist
-        }
+            "context": InnertubeConfig.webContext
+        ])
 
         var plTitle = "Playlist YouTube"
         var plUploader = "YouTube"
         var plThumb: String? = nil
 
-        if let meta = (json["metadata"] as? [String: Any])?["playlistMetadataRenderer"] as? [String: Any] {
+        if let meta = (firstJson["metadata"] as? [String: Any])?["playlistMetadataRenderer"] as? [String: Any] {
             if let t = meta["title"] as? String, !t.isEmpty { plTitle = t }
         }
-        if let header = (json["header"] as? [String: Any])?["playlistHeaderRenderer"] as? [String: Any] {
+        if let header = (firstJson["header"] as? [String: Any])?["playlistHeaderRenderer"] as? [String: Any] {
             if let t = extractText(header["title"]), !t.isEmpty { plTitle = t }
             if let owner = extractText(header["ownerText"]), !owner.isEmpty { plUploader = owner }
         }
 
         var found: [(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?)] = []
         var seen = Set<String>()
-        collectPlaylistVideos(from: json, into: &found, seen: &seen)
+        collectPlaylistVideos(from: firstJson, into: &found, seen: &seen)
+
+        var nextToken = extractContinuationToken(from: firstJson)
+        var seenTokens = Set<String>()
+        var pageCount = 0
+        while let token = nextToken,
+              !token.isEmpty,
+              seenTokens.insert(token).inserted,
+              pageCount < InnertubeConfig.maxPlaylistContinuationPages {
+            pageCount += 1
+            let beforeCount = found.count
+            guard let pageJson = try? await postBrowse(payload: [
+                "continuation": token,
+                "context": InnertubeConfig.webContext
+            ]) else {
+                break
+            }
+            collectPlaylistVideos(from: pageJson, into: &found, seen: &seen)
+            if found.count == beforeCount {
+                break
+            }
+            nextToken = extractContinuationToken(from: pageJson)
+        }
 
         if found.isEmpty {
             throw YouTubeError.emptyPlaylist
@@ -326,7 +362,53 @@ final class YouTubeClient {
         )
     }
 
-    private func collectPlaylistVideos(
+    private func postBrowse(payload: [String: Any]) async throws -> [String: Any] {
+        var req = URLRequest(url: InnertubeConfig.browseEndpoint)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(InnertubeConfig.webUserAgent, forHTTPHeaderField: "User-Agent")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw YouTubeError.networkError("HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw YouTubeError.emptyPlaylist
+        }
+        return json
+    }
+
+    func extractContinuationToken(from node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let contItem = dict["continuationItemRenderer"] as? [String: Any],
+               let endpoint = contItem["continuationEndpoint"] as? [String: Any],
+               let cmd = endpoint["continuationCommand"] as? [String: Any],
+               let token = cmd["token"] as? String,
+               !token.isEmpty {
+                return token
+            }
+            if let cmd = dict["continuationCommand"] as? [String: Any],
+               let token = cmd["token"] as? String,
+               !token.isEmpty {
+                return token
+            }
+            for (_, v) in dict {
+                if let token = extractContinuationToken(from: v) {
+                    return token
+                }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let token = extractContinuationToken(from: item) {
+                    return token
+                }
+            }
+        }
+        return nil
+    }
+
+    func collectPlaylistVideos(
         from node: Any,
         into out: inout [(videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?)],
         seen: inout Set<String>

@@ -18,8 +18,12 @@ final class AudioPlayerEngine: NSObject {
     private var player: AVPlayer = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var wasPlayingBeforeInterruption: Bool = false
 
     private(set) var queue: [TrackItem] = []
+    private var originalQueue: [TrackItem] = []
     private(set) var currentIndex: Int = -1
     private(set) var isPlaying: Bool = false
     private(set) var positionMs: Int64 = 0
@@ -37,7 +41,16 @@ final class AudioPlayerEngine: NSObject {
     override init() {
         super.init()
         crossfadeSeconds = min(12, max(0, UserDefaults.standard.integer(forKey: "109hz_crossfade_seconds")))
+        if let savedRepeat = UserDefaults.standard.string(forKey: "109hz_repeat_mode"),
+           let parsedRepeat = RepeatMode(rawValue: savedRepeat) {
+            repeatMode = parsedRepeat
+        }
+        let savedSpeed = UserDefaults.standard.float(forKey: "109hz_playback_speed")
+        if savedSpeed >= 0.5 && savedSpeed <= 2.0 {
+            speed = savedSpeed
+        }
         configureAudioSession()
+        observeAudioSessionNotifications()
         configureRemoteCommands()
         attachTimeObserver()
     }
@@ -48,6 +61,12 @@ final class AudioPlayerEngine: NSObject {
         }
         if let end = endObserver {
             NotificationCenter.default.removeObserver(end)
+        }
+        if let interruption = interruptionObserver {
+            NotificationCenter.default.removeObserver(interruption)
+        }
+        if let route = routeChangeObserver {
+            NotificationCenter.default.removeObserver(route)
         }
         sleepTimer?.invalidate()
     }
@@ -86,6 +105,55 @@ final class AudioPlayerEngine: NSObject {
             try session.setActive(true)
         } catch {
             print("[109Hz] AVAudioSession error: \(error)")
+        }
+    }
+
+    private func observeAudioSessionNotifications() {
+        let nc = NotificationCenter.default
+        interruptionObserver = nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            self?.handleAudioInterruption(note)
+        }
+        routeChangeObserver = nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            self?.handleAudioRouteChange(note)
+        }
+    }
+
+    private func handleAudioInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying || player.timeControlStatus == .playing
+            if wasPlayingBeforeInterruption {
+                pause()
+            }
+        case .ended:
+            let rawOpts = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+            if wasPlayingBeforeInterruption && opts.contains(.shouldResume) {
+                resume()
+            }
+            wasPlayingBeforeInterruption = false
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleAudioRouteChange(_ note: Notification) {
+        guard let info = note.userInfo,
+              let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
+        if reason == .oldDeviceUnavailable && (isPlaying || player.timeControlStatus == .playing) {
+            pause()
         }
     }
 
@@ -157,15 +225,17 @@ final class AudioPlayerEngine: NSObject {
         }
     }
 
-    func setQueueAndPlay(tracks: [TrackItem], startIndex: Int, shuffle: Bool) {
+    func setQueueAndPlay(tracks: [TrackItem], startIndex: Int?, shuffle: Bool) {
         guard !tracks.isEmpty else { return }
+        originalQueue = tracks
         smartShuffle = shuffle
         if shuffle {
-            queue = buildSmartShuffled(tracks: tracks, pinnedIndex: startIndex)
+            let pin = startIndex ?? Int.random(in: 0..<tracks.count)
+            queue = buildSmartShuffled(tracks: tracks, pinnedIndex: pin)
             currentIndex = 0
         } else {
             queue = tracks
-            currentIndex = max(0, min(startIndex, tracks.count - 1))
+            currentIndex = max(0, min(startIndex ?? 0, tracks.count - 1))
         }
         playCurrentIndex()
     }
@@ -407,10 +477,23 @@ final class AudioPlayerEngine: NSObject {
 
     func toggleSmartShuffle() {
         smartShuffle.toggle()
-        if smartShuffle && queue.count > 1, let cur = currentTrack {
-            let rest = queue.enumerated().filter { $0.offset != currentIndex }.map { $0.element }
-            queue = [cur] + buildSmartShuffled(tracks: rest, pinnedIndex: nil)
-            currentIndex = 0
+        if smartShuffle {
+            if originalQueue.isEmpty {
+                originalQueue = queue
+            }
+            if queue.count > 1, let cur = currentTrack {
+                let rest = queue.enumerated().filter { $0.offset != currentIndex }.map { $0.element }
+                queue = [cur] + buildSmartShuffled(tracks: rest, pinnedIndex: nil)
+                currentIndex = 0
+            }
+        } else if !originalQueue.isEmpty {
+            let currentId = currentTrack?.id
+            queue = originalQueue
+            if let cid = currentId, let idx = queue.firstIndex(where: { $0.id == cid }) {
+                currentIndex = idx
+            } else {
+                currentIndex = min(max(0, currentIndex), max(0, queue.count - 1))
+            }
         }
         onStateChanged?()
     }
@@ -421,11 +504,13 @@ final class AudioPlayerEngine: NSObject {
         case .ALL: repeatMode = .ONE
         case .ONE: repeatMode = .OFF
         }
+        UserDefaults.standard.set(repeatMode.rawValue, forKey: "109hz_repeat_mode")
         onStateChanged?()
     }
 
     func setPlaybackSpeed(_ newSpeed: Float) {
         speed = max(0.5, min(2.0, newSpeed))
+        UserDefaults.standard.set(speed, forKey: "109hz_playback_speed")
         if isPlaying {
             player.rate = speed
         }
