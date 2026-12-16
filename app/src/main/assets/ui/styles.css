@@ -1293,10 +1293,14 @@ input[type="range"] { width: 100%; accent-color: var(--gold); }
 .toast-pill {
   position: fixed;
   left: 50%;
-  top: calc(var(--sat) + 68px);
+  top: auto;
+  bottom: calc(var(--sab) + var(--nav-h) + 18px);
   transform: translateX(-50%);
   z-index: 95;
   max-width: calc(100vw - 32px);
+  max-height: min(96px, 20vh);
+  overflow: hidden;
+  overflow-wrap: anywhere;
   padding: 10px 16px;
   border-radius: 999px;
   background: var(--surface-2);
@@ -1518,7 +1522,7 @@ input[type="range"] { width: 100%; accent-color: var(--gold); }
 
 .crossfade-range { width: 100%; accent-color: var(--gold); margin: 8px 0 4px; }
 
-/* Synced Lyrics Panel in Now Playing */
+
 .np-lyrics-panel {
   width: min(88vw, 340px);
   height: min(88vw, 340px);
@@ -1721,7 +1725,7 @@ body { background: var(--bg); }
 .np-transport { gap: 13px; }
 .np-chip-btn { min-height: 37px; padding: 0 12px; border-radius: 999px; background: var(--surface); border-color: var(--line); font-size: 10px; }
 .bottom-modal { border-radius: 24px 24px 0 0; background: #111b18; border-color: var(--line); }
-.toast-pill { bottom: calc(var(--sab) + var(--nav-h) + 87px); border-radius: 13px; background: #e8f6ee; color: #0a1710; font-weight: 650; }
+.toast-pill { border-radius: 13px; background: #e8f6ee; color: #0a1710; font-weight: 650; }
 
 button, input, summary { touch-action: manipulation; }
 button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }

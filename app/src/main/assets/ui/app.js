@@ -121,10 +121,6 @@
     libraryFilter: "all",
     activeThemeId: "obsidian-gold",
     nowPlayingOpen: false,
-    lyricsOpen: false,
-    lastLyricsTrackId: null,
-    parsedLrc: [],
-    lastActiveLrcIdx: -1,
     queueModalOpen: false,
     themeModalOpen: false,
     searchQuery: "",
@@ -374,7 +370,6 @@
     renderCrossfade(s);
     renderOta(s);
     renderPlayer(s);
-    renderLyrics(s);
     if (uiState.queueModalOpen && !modalBackdrop.hidden) {
       renderQueueBody(modalBody, s);
     }
@@ -785,106 +780,6 @@
     const val = document.getElementById("crossfade-val");
     if (slider && document.activeElement !== slider) slider.value = sec;
     if (val) val.textContent = sec > 0 ? sec + " giây" : "Tắt";
-  }
-
-  function parseLrc(lrcText) {
-    const lines = [];
-    const regex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)/;
-    String(lrcText || "").split(/\r?\n/).forEach(function (raw) {
-      const m = regex.exec(raw);
-      if (!m) return;
-      const min = Number(m[1]);
-      const sec = Number(m[2]);
-      const msStr = (m[3] || "0").padEnd(3, "0").slice(0, 3);
-      const timeMs = (min * 60 + sec) * 1000 + Number(msStr);
-      const text = (m[4] || "").trim();
-      if (text) lines.push({ timeMs: timeMs, text: text });
-    });
-    return lines.sort(function (a, b) { return a.timeMs - b.timeMs; });
-  }
-
-  function renderLyrics(s) {
-    const panel = document.getElementById("np-lyrics-panel");
-    const artCard = document.getElementById("np-artwork-card");
-    const btn = document.getElementById("btn-np-lyrics");
-    const scrollEl = document.getElementById("np-lyrics-scroll");
-    if (!panel || !artCard || !scrollEl) return;
-
-    panel.hidden = !uiState.lyricsOpen;
-    artCard.hidden = uiState.lyricsOpen;
-    if (btn) btn.classList.toggle("is-active", uiState.lyricsOpen);
-    if (!uiState.lyricsOpen) return;
-
-    const lyr = s.lyrics || {};
-    const curTrackId = s.player ? s.player.trackId : null;
-    if (curTrackId && curTrackId !== uiState.lastLyricsTrackId) {
-      uiState.lastLyricsTrackId = curTrackId;
-      uiState.parsedLrc = [];
-      uiState.lastActiveLrcIdx = -1;
-      if (!lyr.synced && !lyr.plain && !lyr.isLoading && bridge()) {
-        bridge().fetchLyrics(curTrackId);
-      }
-    }
-
-    if (lyr.isLoading) {
-      scrollEl.innerHTML = '<p class="lyrics-empty">Đang tìm lời bài hát đồng bộ...</p>';
-      return;
-    }
-
-    if (lyr.synced) {
-      const parsed = parseLrc(lyr.synced);
-      const needsRebuild = scrollEl.dataset.lrcKey !== (curTrackId + ":" + parsed.length);
-      if (needsRebuild) {
-        scrollEl.dataset.lrcKey = curTrackId + ":" + parsed.length;
-        uiState.parsedLrc = parsed;
-        uiState.lastActiveLrcIdx = -1;
-        scrollEl.innerHTML = "";
-        parsed.forEach(function (line, idx) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "lyric-line";
-          b.dataset.idx = String(idx);
-          b.textContent = line.text;
-          b.addEventListener("click", function () {
-            triggerHaptic("tick");
-            if (bridge()) bridge().seekTo(line.timeMs);
-          });
-          scrollEl.appendChild(b);
-        });
-      }
-
-      const posMs = s.player ? Number(s.player.positionMs || 0) : 0;
-      let activeIdx = -1;
-      for (let i = 0; i < uiState.parsedLrc.length; i++) {
-        if (posMs + 250 >= uiState.parsedLrc[i].timeMs) activeIdx = i;
-        else break;
-      }
-      if (activeIdx !== uiState.lastActiveLrcIdx) {
-        uiState.lastActiveLrcIdx = activeIdx;
-        scrollEl.querySelectorAll(".lyric-line").forEach(function (el, idx) {
-          el.classList.toggle("is-active", idx === activeIdx);
-          el.classList.toggle("is-past", activeIdx >= 0 && idx < activeIdx);
-          if (idx === activeIdx) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        });
-      }
-    } else if (lyr.plain) {
-      if (scrollEl.dataset.lrcKey !== (curTrackId + ":plain")) {
-        scrollEl.dataset.lrcKey = curTrackId + ":plain";
-        scrollEl.innerHTML = "";
-        String(lyr.plain).split(/\r?\n/).forEach(function (line) {
-          const p = document.createElement("p");
-          p.className = "lyric-line";
-          p.style.cursor = "default";
-          p.textContent = line || " ";
-          scrollEl.appendChild(p);
-        });
-      }
-    } else {
-      scrollEl.dataset.lrcKey = "";
-      scrollEl.innerHTML = '<p class="lyrics-empty">Chưa có lời cho bài hát này.<br/>Bấm <strong>Tải lại</strong> khi có mạng để tìm từ LRCLIB.</p>';
-    }
   }
 
   function renderPlaylists(s) {
@@ -1443,16 +1338,6 @@
     }
   });
 
-  document.getElementById("btn-play-smart").addEventListener("click", function () {
-    const s = uiState.native;
-    if (!bridge() || !s) return;
-    triggerHaptic("confirm");
-    if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
-      bridge().playCollection(uiState.libraryFilter, null, true);
-    } else if (s.activePlaylistId) {
-      bridge().playAll(s.activePlaylistId, true);
-    }
-  });
 
   document.getElementById("btn-delete-playlist").addEventListener("click", function () {
     const s = uiState.native;
@@ -1867,25 +1752,6 @@
     });
     cfSlider.addEventListener("change", function (e) {
       if (bridge()) bridge().setCrossfadeSeconds(Number(e.target.value));
-    });
-  }
-
-  const btnLyrics = document.getElementById("btn-np-lyrics");
-  if (btnLyrics) {
-    btnLyrics.addEventListener("click", function () {
-      triggerHaptic("tick");
-      uiState.lyricsOpen = !uiState.lyricsOpen;
-      if (uiState.native) renderLyrics(uiState.native);
-    });
-  }
-
-  const btnLyricsRefresh = document.getElementById("btn-lyrics-refresh");
-  if (btnLyricsRefresh) {
-    btnLyricsRefresh.addEventListener("click", function () {
-      const tid = uiState.native && uiState.native.player ? uiState.native.player.trackId : null;
-      if (tid && bridge()) {
-        bridge().fetchLyrics(tid);
-      }
     });
   }
 
