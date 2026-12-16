@@ -42,8 +42,6 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         UIBackgroundModes:
           - audio
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

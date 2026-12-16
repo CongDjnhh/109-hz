@@ -66,6 +66,7 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
     private let library = LibraryManager()
     private var webView: WKWebView!
     private var isLightStatusBar = false
+    private var otaVerifyTimer: Timer?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         isLightStatusBar ? .darkContent : .lightContent
@@ -116,8 +117,22 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
     }
 
     private func loadAppUi() {
+        scheduleOtaVerificationCheck()
         if let url = URL(string: "appassets://ui/index.html") {
             webView.load(URLRequest(url: url))
+        }
+    }
+
+    private func scheduleOtaVerificationCheck() {
+        otaVerifyTimer?.invalidate()
+        otaVerifyTimer = nil
+        guard library.ota.isPendingVerification else { return }
+        otaVerifyTimer = Timer.scheduledTimer(withTimeInterval: OtaUpdater.verifyTimeoutSeconds, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            if self.library.ota.isPendingVerification && self.library.ota.rollbackFailedBundle() {
+                self.library.setToast("Giao diện OTA mới không phản hồi, đã tự động quay về bản trước.")
+                self.loadAppUi()
+            }
         }
     }
 
@@ -158,7 +173,11 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         let args = (body["args"] as? [Any]) ?? []
 
         switch method {
-        case "requestState": pushStateToWeb()
+        case "requestState":
+            otaVerifyTimer?.invalidate()
+            otaVerifyTimer = nil
+            library.ota.markCurrentBundleVerified()
+            pushStateToWeb()
         case "clearToast": library.setToast(nil)
         case "selectPlaylist":
             if let id = args.first as? String { library.selectPlaylist(id) }

@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import OneZeroNineHz
 
 final class OneZeroNineHzTests: XCTestCase {
@@ -127,5 +128,65 @@ final class OneZeroNineHzTests: XCTestCase {
         manager.deletePlaylist("p2")
         XCTAssertFalse(fm.fileExists(atPath: sharedAudio.path))
         XCTAssertFalse(fm.fileExists(atPath: sharedThumb.path))
+    }
+
+    func testOtaRelativeUrlResolutionAndLanSpoofRejection() throws {
+        XCTAssertEqual(
+            OtaUpdater.normalizeInputUrl("https://congdjnhh.github.io/109-hz/"),
+            "https://congdjnhh.github.io/109-hz/manifest.json"
+        )
+        XCTAssertFalse(OtaUpdater.isValidOtaUrl("http://10.evil.com/manifest.json", allowDebugHttp: true))
+        XCTAssertFalse(OtaUpdater.isValidOtaUrl("http://192.168.evil.com/manifest.json", allowDebugHttp: true))
+        XCTAssertFalse(OtaUpdater.isValidOtaUrl("http://192.168.1.5/manifest.json", allowDebugHttp: false))
+        XCTAssertTrue(OtaUpdater.isValidOtaUrl("http://192.168.1.5:8088/manifest.json", allowDebugHttp: true))
+
+        let sha = String(repeating: "a", count: 64)
+        let json = """
+        {"version":"3.2.1-ota.10","bundleUrl":"ui-bundle.zip","sha256":"\(sha)","minNativeVersion":"3.2.1","signature":"sig","notes":"ok"}
+        """
+        let manifestUrl = URL(string: "https://congdjnhh.github.io/109-hz/manifest.json")!
+        let parsed = try OtaUpdater.parseManifest(data: Data(json.utf8), manifestUrl: manifestUrl)
+        XCTAssertEqual(parsed.bundleUrl.absoluteString, "https://congdjnhh.github.io/109-hz/ui-bundle.zip")
+    }
+
+    func testOtaEcdsaSignatureAndVersionUpgradeAndRollback() throws {
+        let priv = P256.Signing.PrivateKey()
+        let pubPem = priv.publicKey.pemRepresentation
+        let sha = String(repeating: "b", count: 64)
+        let payload = OtaUpdater.signingPayload(version: "3.2.1-ota.5", sha256: sha, minNativeVersion: "3.2.1")
+        let sig = try priv.signature(for: payload).derRepresentation.base64EncodedString()
+
+        let validManifest = OtaManifestData(
+            version: "3.2.1-ota.5",
+            bundleUrl: URL(string: "https://congdjnhh.github.io/109-hz/ui-bundle.zip")!,
+            sha256: sha,
+            minNativeVersion: "3.2.1",
+            signature: sig,
+            notes: ""
+        )
+        XCTAssertTrue(OtaUpdater.verifyManifestSignature(manifest: validManifest, publicKeyPem: pubPem))
+
+        let tamperedManifest = OtaManifestData(
+            version: "3.2.1-ota.6",
+            bundleUrl: validManifest.bundleUrl,
+            sha256: sha,
+            minNativeVersion: "3.2.1",
+            signature: sig,
+            notes: ""
+        )
+        XCTAssertFalse(OtaUpdater.verifyManifestSignature(manifest: tamperedManifest, publicKeyPem: pubPem))
+
+        // Older OTA bundle discarded when IPA bundled version is newer
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("109hz_ota_\(UUID().uuidString)", isDirectory: true)
+        let otaDir = root.appendingPathComponent("ota_ui", isDirectory: true)
+        try fm.createDirectory(at: otaDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try "<html>old</html>".write(to: otaDir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        try "3.0.0-ota.1".write(to: otaDir.appendingPathComponent("ota-version.txt"), atomically: true, encoding: .utf8)
+        let updater = OtaUpdater(otaDir: otaDir, bundledVersion: "3.2.1", allowDebugCustomUrls: false, publicKeyPem: pubPem)
+        XCTAssertFalse(updater.isCustomBundleActive)
+        XCTAssertEqual(updater.activeVersion, "3.2.1")
     }
 }
