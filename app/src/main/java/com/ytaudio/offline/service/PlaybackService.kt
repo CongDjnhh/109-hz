@@ -3,10 +3,13 @@ package com.ytaudio.offline.service
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -20,11 +23,19 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.ytaudio.offline.App
 import com.ytaudio.offline.audio.SmartShuffleEngine
 import com.ytaudio.offline.audio.SmartTrackRef
+import com.ytaudio.offline.data.model.CacheState
+import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.OkHttpDownloader
 import com.ytaudio.offline.ui.MainActivity
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +87,6 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
-        activeInstance = this
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -155,11 +165,6 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (sleepEndOfTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    sleepEndOfTrack = false
-                    exo.pause()
-                    _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
-                }
                 if (_snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
                 }
@@ -172,12 +177,22 @@ class PlaybackService : MediaSessionService() {
                 saveLastPosition()
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (sleepEndOfTrack && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    sleepEndOfTrack = false
+                    exo.pauseAtEndOfMediaItems = false
+                    _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
+                    emitSnapshot()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && _snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
                 }
                 if (sleepEndOfTrack && playbackState == Player.STATE_ENDED) {
                     sleepEndOfTrack = false
+                    exo.pauseAtEndOfMediaItems = false
                     _snapshot.value = _snapshot.value.copy(sleepMode = "OFF", sleepRemainingSec = 0L)
                 }
                 emitSnapshot()
@@ -212,11 +227,100 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(CMD_APPLY_SMART_SHUFFLE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_SPEED, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_SLEEP_TIMER, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_CROSSFADE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_EMIT_SNAPSHOT, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_RESTORE_SESSION, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                when (customCommand.customAction) {
+                    CMD_APPLY_SMART_SHUFFLE -> applySmartShuffle(args.getBoolean(ARG_ENABLED, false))
+                    CMD_CYCLE_REPEAT -> cycleRepeatMode()
+                    CMD_SET_SPEED -> setPlaybackSpeed(args.getFloat(ARG_SPEED, 1.0f))
+                    CMD_SET_SLEEP_TIMER -> setSleepTimer(args.getString(ARG_SLEEP_MODE, "OFF"))
+                    CMD_SET_CROSSFADE -> setCrossfadeSeconds(args.getInt(ARG_CROSSFADE_SEC, 0))
+                    CMD_EMIT_SNAPSHOT -> emitSnapshot()
+                    CMD_RESTORE_SESSION -> restoreLastSessionIfEmpty()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+
+            override fun onPlaybackResumption(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                serviceScope.launch {
+                    val restored = loadSavedSessionItems()
+                    if (restored != null) {
+                        future.set(restored)
+                    } else {
+                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET))
+                    }
+                }
+                return future
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, exo)
             .setSessionActivity(openAppIntent)
+            .setCallback(callback)
             .build()
 
         emitSnapshot()
+        restoreLastSessionIfEmpty()
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun loadSavedSessionItems(): MediaSession.MediaItemsWithStartPosition? {
+        val savedPlId = prefs.getString("last_playlist_id", null) ?: return null
+        val savedTrackId = prefs.getString("last_track_id", null) ?: return null
+        val savedPos = prefs.getLong("last_position_ms", 0L).coerceAtLeast(0L)
+        val repo = (application as? App)?.repository ?: return null
+        val tracks = runCatching { repo.getTracksForPlaylist(savedPlId) }.getOrNull().orEmpty()
+        val cached = tracks.filter { isPlayableLocalTrack(it) }
+        val startIdx = cached.indexOfFirst { it.id == savedTrackId }
+        if (cached.isEmpty() || startIdx < 0) return null
+        return MediaSession.MediaItemsWithStartPosition(
+            cached.map { buildLocalMediaItem(it) },
+            startIdx,
+            savedPos
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    fun restoreLastSessionIfEmpty() {
+        val exo = player ?: return
+        if (exo.mediaItemCount > 0) return
+        serviceScope.launch {
+            if (exo.mediaItemCount > 0) return@launch
+            val restored = loadSavedSessionItems() ?: return@launch
+            if (exo.mediaItemCount == 0 && restored.mediaItems.isNotEmpty()) {
+                exo.setMediaItems(restored.mediaItems, restored.startIndex, restored.startPositionMs)
+                exo.prepare()
+                exo.pause()
+                emitSnapshot()
+            }
+        }
     }
 
     private fun startPlaybackTicker(exo: ExoPlayer) {
@@ -309,15 +413,18 @@ class PlaybackService : MediaSessionService() {
         exo.volume = baseHeadroomVolume * gain
     }
 
+    @OptIn(UnstableApi::class)
     fun setSleepTimer(mode: String) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         sleepEndOfTrack = false
+        player?.pauseAtEndOfMediaItems = false
         player?.volume = baseHeadroomVolume
 
         when (mode) {
             "END_OF_TRACK" -> {
                 sleepEndOfTrack = true
+                player?.pauseAtEndOfMediaItems = true
                 _snapshot.value = _snapshot.value.copy(sleepMode = "END_OF_TRACK", sleepRemainingSec = 0L)
             }
             "15M", "30M", "60M" -> {
@@ -408,16 +515,60 @@ class PlaybackService : MediaSessionService() {
             mediaSession = null
         }
         player = null
-        if (activeInstance === this) activeInstance = null
         super.onDestroy()
     }
 
     companion object {
-        @Volatile
-        var activeInstance: PlaybackService? = null
-            private set
+        const val CMD_APPLY_SMART_SHUFFLE = "com.ytaudio.offline.CMD_APPLY_SMART_SHUFFLE"
+        const val CMD_CYCLE_REPEAT = "com.ytaudio.offline.CMD_CYCLE_REPEAT"
+        const val CMD_SET_SPEED = "com.ytaudio.offline.CMD_SET_SPEED"
+        const val CMD_SET_SLEEP_TIMER = "com.ytaudio.offline.CMD_SET_SLEEP_TIMER"
+        const val CMD_SET_CROSSFADE = "com.ytaudio.offline.CMD_SET_CROSSFADE"
+        const val CMD_EMIT_SNAPSHOT = "com.ytaudio.offline.CMD_EMIT_SNAPSHOT"
+        const val CMD_RESTORE_SESSION = "com.ytaudio.offline.CMD_RESTORE_SESSION"
+
+        const val ARG_ENABLED = "enabled"
+        const val ARG_SPEED = "speed"
+        const val ARG_SLEEP_MODE = "sleep_mode"
+        const val ARG_CROSSFADE_SEC = "crossfade_sec"
 
         private val _snapshot = MutableStateFlow(PlaybackSnapshot())
         val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+
+        internal fun isPlayableLocalTrack(track: TrackEntity): Boolean {
+            if (track.cacheState != CacheState.CACHED || track.localAudioPath.isNullOrBlank()) return false
+            val f = File(track.localAudioPath)
+            return f.isFile && f.length() >= 1024L
+        }
+
+        internal fun buildLocalMediaItem(track: TrackEntity): MediaItem {
+            val fileUri = Uri.fromFile(File(track.localAudioPath!!))
+            val thumbFile = track.localThumbPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+            val artworkUri = thumbFile?.let { Uri.fromFile(it) } ?: track.thumbnailUrl?.let { Uri.parse(it) }
+            val thumbUrl = thumbFile?.let { "https://appassets.androidplatform.net/thumbs/${it.name}" } ?: track.thumbnailUrl
+            val codecLabel = if (track.bitrateKbps > 0 && !track.codecInfo.isNullOrBlank()) {
+                "${track.codecInfo.uppercase()} · ${track.bitrateKbps} KBPS"
+            } else {
+                track.codecInfo?.uppercase() ?: "OFFLINE"
+            }
+            val extras = Bundle().apply {
+                putBoolean("is_offline", true)
+                putString("playlist_id", track.playlistId)
+                putString("thumb_url", thumbUrl)
+                putString("codec_label", codecLabel)
+            }
+            return MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(fileUri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(track.title)
+                        .setArtist(track.artist)
+                        .setArtworkUri(artworkUri)
+                        .setExtras(extras)
+                        .build()
+                )
+                .build()
+        }
     }
 }

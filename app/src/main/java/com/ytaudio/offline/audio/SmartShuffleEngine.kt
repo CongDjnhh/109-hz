@@ -13,6 +13,11 @@ data class SmartTrackRef(
  */
 object SmartShuffleEngine {
 
+    fun pickRandomStartIndex(size: Int, random: Random = Random.Default): Int {
+        if (size <= 1) return 0
+        return random.nextInt(size)
+    }
+
     fun buildSmartShuffleOrder(
         tracks: List<SmartTrackRef>,
         currentIndex: Int,

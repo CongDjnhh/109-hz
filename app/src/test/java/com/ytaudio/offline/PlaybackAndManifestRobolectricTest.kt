@@ -99,7 +99,6 @@ class PlaybackAndManifestRobolectricTest {
         val controller = Robolectric.buildService(PlaybackService::class.java).create()
         val service = controller.get()
         try {
-            assertNotNull(PlaybackService.activeInstance)
             assertFalse("Pure Direct default should keep DSP disabled", context.audioEffects.state.value.enabled)
 
             val wavFile = writeMinimalValidWav(tempFolder.newFile("sample.wav"))
@@ -156,7 +155,6 @@ class PlaybackAndManifestRobolectricTest {
         } finally {
             controller.destroy()
         }
-        assertNull(PlaybackService.activeInstance)
     }
 
     @Test

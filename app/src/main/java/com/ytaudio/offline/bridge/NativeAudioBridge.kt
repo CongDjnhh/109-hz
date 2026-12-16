@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytaudio.offline.App
@@ -82,7 +83,6 @@ class NativeAudioBridge(
     private var lastPlaylists: List<PlaylistEntity> = emptyList()
     private var lastTracks: List<TrackEntity> = emptyList()
     private var lastReportedPlaybackError: String? = null
-    private var restoredOnce = false
     private val thumbExistsCache = ConcurrentHashMap<String, Boolean>()
 
     @JavascriptInterface
@@ -189,9 +189,23 @@ class NativeAudioBridge(
             controller = connected
             waiter.complete(connected)
             if (connected != null) {
-                maybeRestoreLastSession()
+                if (selectedPlaylistId.value == null) {
+                    val savedPlId = app.getSharedPreferences("yt_playback_prefs", Context.MODE_PRIVATE)
+                        .getString("last_playlist_id", null)
+                    if (!savedPlId.isNullOrBlank()) {
+                        selectedPlaylistId.value = savedPlId
+                    }
+                }
+                sendSessionCommand(connected, PlaybackService.CMD_RESTORE_SESSION)
             }
         }, ContextCompat.getMainExecutor(app))
+    }
+
+    private fun sendSessionCommand(ctrl: MediaController, action: String, args: Bundle = Bundle.EMPTY) {
+        if (!ctrl.isConnected) return
+        runCatching {
+            ctrl.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
+        }
     }
 
     private suspend fun ensureController(): MediaController? {
@@ -203,33 +217,6 @@ class NativeAudioBridge(
         connectController()
         val waiter = pendingControllerWaiter ?: return null
         return withTimeoutOrNull(4_000L) { waiter.await() }?.takeIf { it.isConnected }
-    }
-
-    private fun maybeRestoreLastSession() {
-        if (restoredOnce) return
-        val ctrl = controller ?: return
-        if (ctrl.mediaItemCount > 0) {
-            restoredOnce = true
-            return
-        }
-        val prefs = app.getSharedPreferences("yt_playback_prefs", Context.MODE_PRIVATE)
-        val savedPlId = prefs.getString("last_playlist_id", null) ?: return
-        val savedTrackId = prefs.getString("last_track_id", null) ?: return
-        val savedPos = prefs.getLong("last_position_ms", 0L).coerceAtLeast(0L)
-        restoredOnce = true
-
-        scope.launch {
-            val tracks = repo.getTracksForPlaylist(savedPlId)
-            val cached = tracks.filter { isPlayableLocalTrack(it) }
-            val startIdx = cached.indexOfFirst { it.id == savedTrackId }
-            if (cached.isNotEmpty() && startIdx >= 0) {
-                if (selectedPlaylistId.value == null) selectedPlaylistId.value = savedPlId
-                ctrl.setMediaItems(cached.map { buildLocalMediaItem(it) }, startIdx, savedPos)
-                ctrl.prepare()
-                ctrl.pause()
-                PlaybackService.activeInstance?.emitSnapshot()
-            }
-        }
     }
 
     private fun observeStateForJs() {
@@ -783,7 +770,11 @@ class NativeAudioBridge(
             ctrl.prepare()
             ctrl.play()
             if (ctrl.shuffleModeEnabled) {
-                PlaybackService.activeInstance?.applySmartShuffle(true)
+                sendSessionCommand(
+                    ctrl,
+                    PlaybackService.CMD_APPLY_SMART_SHUFFLE,
+                    Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, true) }
+                )
             }
         } else {
             toastMessage.value = "Đang phát trực tiếp \"${target.title}\" trong lúc lưu offline..."
@@ -818,17 +809,17 @@ class NativeAudioBridge(
                 return@launch
             }
             val startIdx = if (useSmartShuffle) {
-                val order = SmartShuffleEngine.buildSmartShuffleOrder(
-                    cached.map { SmartTrackRef(it.id, it.artist) },
-                    0
-                )
-                order.firstOrNull() ?: 0
+                SmartShuffleEngine.pickRandomStartIndex(cached.size)
             } else 0
 
             ctrl.setMediaItems(cached.map { buildLocalMediaItem(it) }, startIdx, 0L)
             ctrl.prepare()
             ctrl.play()
-            PlaybackService.activeInstance?.applySmartShuffle(useSmartShuffle)
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_APPLY_SMART_SHUFFLE,
+                Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, useSmartShuffle) }
+            )
         }
     }
 
@@ -904,8 +895,11 @@ class NativeAudioBridge(
         scope.launch {
             val ctrl = ensureController() ?: return@launch
             val next = !ctrl.shuffleModeEnabled
-            PlaybackService.activeInstance?.applySmartShuffle(next)
-                ?: run { ctrl.shuffleModeEnabled = next }
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_APPLY_SMART_SHUFFLE,
+                Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, next) }
+            )
         }
     }
 
@@ -989,16 +983,17 @@ class NativeAudioBridge(
                 playable.indexOfFirst { it.id == cleanStartId || (startVid != null && it.videoId == startVid) }
                     .coerceAtLeast(0)
             } else if (useSmartShuffle) {
-                SmartShuffleEngine.buildSmartShuffleOrder(
-                    playable.map { SmartTrackRef(it.id, it.artist) },
-                    0
-                ).firstOrNull() ?: 0
+                SmartShuffleEngine.pickRandomStartIndex(playable.size)
             } else 0
 
             ctrl.setMediaItems(playable.map { buildLocalMediaItem(it) }, startIdx, 0L)
             ctrl.prepare()
             ctrl.play()
-            PlaybackService.activeInstance?.applySmartShuffle(useSmartShuffle)
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_APPLY_SMART_SHUFFLE,
+                Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, useSmartShuffle) }
+            )
         }
     }
 
@@ -1020,8 +1015,8 @@ class NativeAudioBridge(
             val ctrl = ensureController() ?: return@launch
             if (index in 0 until ctrl.mediaItemCount && ctrl.mediaItemCount > 1) {
                 ctrl.removeMediaItem(index)
-                PlaybackService.activeInstance?.emitSnapshot()
-                requestState()
+                sendSessionCommand(ctrl, PlaybackService.CMD_EMIT_SNAPSHOT)
+                pushCurrentState()
             }
         }
     }
@@ -1033,8 +1028,8 @@ class NativeAudioBridge(
             val count = ctrl.mediaItemCount
             if (fromIndex in 0 until count && toIndex in 0 until count && fromIndex != toIndex) {
                 ctrl.moveMediaItem(fromIndex, toIndex)
-                PlaybackService.activeInstance?.emitSnapshot()
-                requestState()
+                sendSessionCommand(ctrl, PlaybackService.CMD_EMIT_SNAPSHOT)
+                pushCurrentState()
             }
         }
     }
@@ -1072,21 +1067,32 @@ class NativeAudioBridge(
     @JavascriptInterface
     fun cycleRepeatMode() {
         scope.launch {
-            PlaybackService.activeInstance?.cycleRepeatMode()
+            val ctrl = ensureController() ?: return@launch
+            sendSessionCommand(ctrl, PlaybackService.CMD_CYCLE_REPEAT)
         }
     }
 
     @JavascriptInterface
     fun setPlaybackSpeed(speed: Float) {
         scope.launch {
-            PlaybackService.activeInstance?.setPlaybackSpeed(speed)
+            val ctrl = ensureController() ?: return@launch
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_SET_SPEED,
+                Bundle().apply { putFloat(PlaybackService.ARG_SPEED, speed) }
+            )
         }
     }
 
     @JavascriptInterface
     fun setSleepTimer(mode: String) {
         scope.launch {
-            PlaybackService.activeInstance?.setSleepTimer(mode)
+            val ctrl = ensureController() ?: return@launch
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_SET_SLEEP_TIMER,
+                Bundle().apply { putString(PlaybackService.ARG_SLEEP_MODE, mode) }
+            )
             toastMessage.value = when (mode) {
                 "OFF" -> "Đã tắt hẹn giờ ngủ."
                 "END_OF_TRACK" -> "Sẽ dừng khi hết bài hiện tại."
@@ -1177,7 +1183,12 @@ class NativeAudioBridge(
     @JavascriptInterface
     fun setCrossfadeSeconds(seconds: Int) {
         scope.launch {
-            PlaybackService.activeInstance?.setCrossfadeSeconds(seconds)
+            val ctrl = ensureController() ?: return@launch
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_SET_CROSSFADE,
+                Bundle().apply { putInt(PlaybackService.ARG_CROSSFADE_SEC, seconds) }
+            )
             toastMessage.value = if (seconds > 0) "Crossfade chuyển bài: ${seconds}s" else "Đã tắt Crossfade."
         }
     }
