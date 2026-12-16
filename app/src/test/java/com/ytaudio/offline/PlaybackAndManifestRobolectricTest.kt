@@ -229,13 +229,6 @@ class PlaybackAndManifestRobolectricTest {
                 assertEquals(2, repo.getFavoriteTracks().size)
                 assertFalse(repo.toggleFavorite("online_xyz123"))
                 assertEquals(1, repo.getFavoriteTracks().size)
-
-                val (cleanTitle, cleanArtist) = com.ytaudio.offline.data.network.LyricsClient.cleanTrackQuery(
-                    "MCK - Chìm Sâu (Official MV) [4K]",
-                    "MCK - Topic"
-                )
-                assertEquals("Chìm Sâu", cleanTitle)
-                assertEquals("MCK", cleanArtist)
             }
         } finally {
             migratedDb.close()

@@ -2,15 +2,12 @@ package com.ytaudio.offline.bridge
 
 import android.content.ComponentName
 import android.content.Context
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
-import androidx.room.withTransaction
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -20,17 +17,15 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytaudio.offline.App
 import com.ytaudio.offline.audio.SmartShuffleEngine
-import com.ytaudio.offline.audio.SmartTrackRef
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
-import com.ytaudio.offline.data.db.AppDatabase
 import com.ytaudio.offline.data.network.AudioQualityPref
+import com.ytaudio.offline.data.network.ResolvedTrack
 import com.ytaudio.offline.data.network.YouTubeExtractor
 import com.ytaudio.offline.ota.OtaState
 import com.ytaudio.offline.service.OfflineSyncService
 import com.ytaudio.offline.service.PlaybackService
-import com.ytaudio.offline.service.PlaybackSnapshot
 import com.ytaudio.offline.service.SyncStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -43,12 +38,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 
 class NativeAudioBridge(
     private val context: Context,
@@ -68,13 +59,10 @@ class NativeAudioBridge(
     private val isImporting = MutableStateFlow(false)
     private val toastMessage = MutableStateFlow<String?>(null)
     private val qualityPref = MutableStateFlow(repo.getQualityPref())
-    private val searchResults = MutableStateFlow<List<com.ytaudio.offline.data.network.ResolvedTrack>>(emptyList())
+    private val searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
     private val isSearching = MutableStateFlow(false)
-    private val lyricsLoading = MutableStateFlow(false)
-    private val ephemeralLyrics = MutableStateFlow<Pair<String, com.ytaudio.offline.data.network.LyricsResult>?>(null)
 
     private var searchJob: Job? = null
-    private var lyricsJob: Job? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -83,30 +71,11 @@ class NativeAudioBridge(
     private var lastPlaylists: List<PlaylistEntity> = emptyList()
     private var lastTracks: List<TrackEntity> = emptyList()
     private var lastReportedPlaybackError: String? = null
-    private val thumbExistsCache = ConcurrentHashMap<String, Boolean>()
+    private val serializer = BridgeStateSerializer()
 
     @JavascriptInterface
-    fun exportLibraryBackup(): String = runCatching {
-        JSONObject().put("format", "109hz-library").put("version", 1).put("createdAt", System.currentTimeMillis()).apply {
-            put("playlists", JSONArray().also { array -> lastPlaylists.forEach { p ->
-                array.put(JSONObject().put("id", p.id).put("sourceUrl", p.sourceUrl).put("title", p.title)
-                    .put("uploader", p.uploader).put("thumbnailUrl", p.thumbnailUrl ?: JSONObject.NULL)
-                    .put("trackCount", p.trackCount).put("createdAt", p.createdAt))
-            } })
-            put("tracks", JSONArray().also { array -> lastTracks.forEach { t ->
-                array.put(JSONObject().put("id", t.id).put("playlistId", t.playlistId).put("videoId", t.videoId)
-                    .put("sourceUrl", t.sourceUrl).put("title", t.title).put("artist", t.artist)
-                    .put("durationSec", t.durationSec).put("thumbnailUrl", t.thumbnailUrl ?: JSONObject.NULL)
-                    .put("localAudioPath", t.localAudioPath ?: JSONObject.NULL).put("localThumbPath", t.localThumbPath ?: JSONObject.NULL)
-                    .put("codecInfo", t.codecInfo ?: JSONObject.NULL).put("bitrateKbps", t.bitrateKbps)
-                    .put("fileSizeBytes", t.fileSizeBytes).put("cacheState", t.cacheState.name)
-                    .put("sortOrder", t.sortOrder).put("isFavorite", t.isFavorite)
-                    .put("lastPlayedAt", t.lastPlayedAt).put("playCount", t.playCount)
-                    .put("lyricsSynced", t.lyricsSynced ?: JSONObject.NULL)
-                    .put("lyricsPlain", t.lyricsPlain ?: JSONObject.NULL))
-            } })
-        }.toString()
-    }.getOrElse { "" }
+    fun exportLibraryBackup(): String =
+        serializer.exportLibraryBackupJson(lastPlaylists, lastTracks)
 
     @JavascriptInterface
     fun restoreLibraryBackup(raw: String) {
@@ -125,46 +94,11 @@ class NativeAudioBridge(
     fun importLocalAudioUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch(Dispatchers.IO) {
-            val db = AppDatabase.getInstance(app)
-            val playlistId = "local_audio_library"
-            val existing = db.playlistDao().getById(playlistId)
-            val imported = mutableListOf<TrackEntity>()
-            uris.take(500).forEach { uri ->
-                runCatching {
-                    val key = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
-                        .take(12).joinToString("") { "%02x".format(it) }
-                    val old = db.trackDao().getById("${playlistId}__$key")
-                    if (old != null && File(old.localAudioPath.orEmpty()).isFile) return@runCatching
-                    val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                        ?: "Bài hát $key"
-                    val ext = name.substringAfterLast('.', "m4a").lowercase().replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "m4a" }
-                    val file = File(File(app.filesDir, "offline_audio"), "local_$key.$ext")
-                    app.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
-                        ?: error("Không đọc được tệp")
-                    val retriever = MediaMetadataRetriever()
-                    val metadata = runCatching { retriever.setDataSource(app, uri); retriever }.getOrNull()
-                    val title = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                        ?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.')
-                    val artist = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
-                    val duration = metadata?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000) ?: 0L
-                    runCatching { retriever.release() }
-                    imported += TrackEntity(id = "${playlistId}__$key", playlistId = playlistId, videoId = "local_$key",
-                        sourceUrl = "local://$key", title = title, artist = artist, durationSec = duration,
-                        thumbnailUrl = null, localAudioPath = file.absolutePath, fileSizeBytes = file.length(),
-                        cacheProgress = 100, cacheState = CacheState.CACHED, sortOrder = imported.size)
-                }.onFailure { toastMessage.value = "Không thể nhập một số tệp âm thanh." }
+            val count = LocalAudioImporter.importUris(app, uris) { err ->
+                toastMessage.value = err
             }
-            if (imported.isNotEmpty()) {
-                db.withTransaction {
-                    val all = db.trackDao().getTracksForPlaylist(playlistId).associateBy { it.id }.toMutableMap()
-                    imported.forEach { all[it.id] = it }
-                    val tracks = all.values.sortedBy { it.title.lowercase() }.mapIndexed { i, t -> t.copy(sortOrder = i) }
-                    db.playlistDao().upsert(PlaylistEntity(playlistId, "local://library", "Nhạc trên thiết bị", "Tệp cục bộ", null,
-                        tracks.size, existing?.createdAt ?: System.currentTimeMillis()))
-                    db.trackDao().upsertAll(tracks)
-                }
-                toastMessage.value = "Đã nhập ${imported.size} bài nhạc từ thiết bị."
+            if (count > 0) {
+                toastMessage.value = "Đã nhập $count bài nhạc từ thiết bị."
             }
         }
     }
@@ -222,9 +156,7 @@ class NativeAudioBridge(
     private fun observeStateForJs() {
         // Channel 1: Library & metadata — only fires when library/sync/dsp/ota/search changes, builds JSON off main thread
         scope.launch {
-            val extraFlow = combine(searchResults, isSearching, lyricsLoading, ephemeralLyrics) { sr, searching, lyrLoad, ephLyr ->
-                listOf(sr, searching, lyrLoad, ephLyr)
-            }
+            val searchFlow = combine(searchResults, isSearching) { sr, searching -> sr to searching }
             combine(
                 repo.observePlaylists(),
                 repo.observeAllTracks(),
@@ -235,7 +167,7 @@ class NativeAudioBridge(
                 isImporting,
                 toastMessage,
                 qualityPref,
-                extraFlow
+                searchFlow
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 val playlists = values[0] as List<PlaylistEntity>
@@ -249,24 +181,30 @@ class NativeAudioBridge(
                 val toast = values[7] as String?
                 val quality = values[8] as AudioQualityPref
                 @Suppress("UNCHECKED_CAST")
-                val extras = values[9] as List<Any?>
-                @Suppress("UNCHECKED_CAST")
-                val sr = extras[0] as List<com.ytaudio.offline.data.network.ResolvedTrack>
-                val searching = extras[1] as Boolean
-                val lyrLoad = extras[2] as Boolean
-                @Suppress("UNCHECKED_CAST")
-                val ephLyr = extras[3] as Pair<String, com.ytaudio.offline.data.network.LyricsResult>?
+                val searchPair = values[9] as Pair<List<ResolvedTrack>, Boolean>
 
                 lastPlaylists = playlists
                 lastTracks = allTracks
-                thumbExistsCache.clear()
+                serializer.clearThumbCache()
 
                 val queueSnapshot = captureQueueSnapshot()
                 val playback = PlaybackService.snapshot.value
                 withContext(Dispatchers.Default) {
-                    buildStateJson(
-                        playlists, allTracks, selPlId, sync, playback, dsp, otaState, importing, toast, quality,
-                        sr, searching, lyrLoad, ephLyr, queueSnapshot
+                    serializer.buildStateJson(
+                        playlists = playlists,
+                        allTracks = allTracks,
+                        selPlId = selPlId,
+                        sync = sync,
+                        playback = playback,
+                        dsp = dsp,
+                        otaState = otaState,
+                        importing = importing,
+                        toast = toast,
+                        quality = quality,
+                        cacheBytes = repo.cacheManager.totalCacheBytes(),
+                        sr = searchPair.first,
+                        searching = searchPair.second,
+                        queueSnapshot = queueSnapshot
                     )
                 }
             }.collect { jsonStr ->
@@ -285,17 +223,12 @@ class NativeAudioBridge(
                 }
                 val tracksRef = lastTracks
                 val jsonStr = withContext(Dispatchers.Default) {
-                    buildPlaybackJson(playback, tracksRef)
+                    serializer.buildPlaybackJson(playback, tracksRef)
                 }
                 pushPlaybackToWeb(jsonStr)
             }
         }
     }
-
-    private data class QueueSnapshot(
-        val items: List<JSONObject>,
-        val currentIndex: Int
-    )
 
     private fun captureQueueSnapshot(): QueueSnapshot {
         val ctrl = controller?.takeIf { it.isConnected } ?: return QueueSnapshot(emptyList(), -1)
@@ -335,299 +268,11 @@ class NativeAudioBridge(
         }
     }
 
-    private fun buildPlaybackJson(playback: PlaybackSnapshot, allTracks: List<TrackEntity>): String {
-        val currentTrackEntity = playback.trackId?.let { tid -> allTracks.firstOrNull { it.id == tid } }
-        val activeThumb = currentTrackEntity?.let { thumbUrlFor(it) } ?: playback.thumbUrl
-        val curVideoId = currentTrackEntity?.videoId ?: playback.trackId?.removePrefix("online_")
-        val isPlayerFav = currentTrackEntity?.isFavorite
-            ?: (curVideoId != null && allTracks.any { it.videoId == curVideoId && it.isFavorite })
-        return JSONObject()
-            .put("trackId", playback.trackId ?: JSONObject.NULL)
-            .put("playlistId", playback.playlistId ?: JSONObject.NULL)
-            .put("title", playback.title)
-            .put("artist", playback.artist)
-            .put("thumbnail", activeThumb ?: JSONObject.NULL)
-            .put("codecLabel", playback.codecLabel)
-            .put("isOffline", playback.isOffline)
-            .put("isFavorite", isPlayerFav)
-            .put("isPlaying", playback.isPlaying)
-            .put("positionMs", playback.positionMs)
-            .put("durationMs", playback.durationMs)
-            .put("smartShuffle", playback.smartShuffle)
-            .put("repeatMode", playback.repeatMode)
-            .put("speed", playback.speed.toDouble())
-            .put("sleepMode", playback.sleepMode)
-            .put("sleepRemainingSec", playback.sleepRemainingSec)
-            .put("crossfadeSec", playback.crossfadeSec)
-            .toString()
-    }
-
     private fun pushStateToWeb(jsonStr: String) {
         val js = "window.__onNativeState && window.__onNativeState(JSON.parse(${JSONObject.quote(jsonStr)}));"
         webView.post {
             webView.evaluateJavascript(js, null)
         }
-    }
-
-    private fun buildStateJson(
-        playlists: List<PlaylistEntity>,
-        allTracks: List<TrackEntity>,
-        selPlId: String?,
-        sync: SyncStatus,
-        playback: PlaybackSnapshot,
-        dsp: com.ytaudio.offline.audio.DspState,
-        otaState: OtaState,
-        importing: Boolean,
-        toast: String?,
-        quality: AudioQualityPref,
-        sr: List<com.ytaudio.offline.data.network.ResolvedTrack>,
-        searching: Boolean,
-        lyrLoad: Boolean,
-        ephLyr: Pair<String, com.ytaudio.offline.data.network.LyricsResult>?,
-        queueSnapshot: QueueSnapshot = QueueSnapshot(emptyList(), -1)
-    ): String {
-        val activePlaylistId = selPlId?.takeIf { id -> playlists.any { it.id == id } }
-            ?: playlists.firstOrNull()?.id
-
-        val root = JSONObject()
-        root.put("activePlaylistId", activePlaylistId ?: JSONObject.NULL)
-        root.put("isImporting", importing)
-        root.put("toast", toast ?: JSONObject.NULL)
-        root.put("audioQuality", quality.name)
-        root.put("cacheBytes", repo.cacheManager.totalCacheBytes())
-
-        val plArr = JSONArray()
-        playlists.forEach { pl ->
-            val plTracks = allTracks.filter { it.playlistId == pl.id }
-            val cachedCount = plTracks.count { it.cacheState == CacheState.CACHED }
-            val failedCount = plTracks.count { it.cacheState == CacheState.FAILED }
-            val cover = plTracks.firstOrNull { !it.localThumbPath.isNullOrBlank() }?.let { thumbUrlFor(it) }
-                ?: pl.thumbnailUrl
-            plArr.put(
-                JSONObject()
-                    .put("id", pl.id)
-                    .put("title", pl.title)
-                    .put("uploader", pl.uploader)
-                    .put("sourceUrl", pl.sourceUrl)
-                    .put("thumbnail", cover ?: JSONObject.NULL)
-                    .put("trackCount", plTracks.size)
-                    .put("cachedCount", cachedCount)
-                    .put("failedCount", failedCount)
-            )
-        }
-        root.put("playlists", plArr)
-
-        val trArr = JSONArray()
-        if (activePlaylistId != null) {
-            allTracks.filter { it.playlistId == activePlaylistId }.forEach { tr ->
-                trArr.put(trackToJson(tr))
-            }
-        }
-        root.put("tracks", trArr)
-
-        val favArr = JSONArray()
-        allTracks.filter { it.isFavorite }
-            .groupBy { it.videoId }
-            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
-            .forEach { tr ->
-                favArr.put(trackToJson(tr))
-            }
-        root.put("favorites", favArr)
-
-        val histArr = JSONArray()
-        allTracks.filter { it.lastPlayedAt > 0L }
-            .sortedByDescending { it.lastPlayedAt }
-            .groupBy { it.videoId }
-            .map { (_, rows) -> rows.firstOrNull { it.cacheState == CacheState.CACHED } ?: rows.first() }
-            .take(40)
-            .forEach { tr ->
-                histArr.put(trackToJson(tr))
-            }
-        root.put("history", histArr)
-
-        val queueArr = JSONArray()
-        queueSnapshot.items.forEach { queueArr.put(it) }
-        root.put("queue", queueArr)
-        root.put("currentQueueIndex", queueSnapshot.currentIndex)
-
-        root.put(
-            "sync",
-            JSONObject()
-                .put("isRunning", sync.isRunning)
-                .put("isPaused", sync.isPaused)
-                .put("playlistId", sync.playlistId ?: JSONObject.NULL)
-                .put("completedCount", sync.completedCount)
-                .put("totalCount", sync.totalCount)
-                .put("currentTitle", sync.currentTitle)
-        )
-
-        val currentTrackEntity = playback.trackId?.let { tid -> allTracks.firstOrNull { it.id == tid } }
-        val activeThumb = currentTrackEntity?.let { thumbUrlFor(it) } ?: playback.thumbUrl
-        val curVideoId = currentTrackEntity?.videoId ?: playback.trackId?.removePrefix("online_")
-        val isPlayerFav = currentTrackEntity?.isFavorite
-            ?: (curVideoId != null && allTracks.any { it.videoId == curVideoId && it.isFavorite })
-
-        root.put(
-            "player",
-            JSONObject()
-                .put("trackId", playback.trackId ?: JSONObject.NULL)
-                .put("playlistId", playback.playlistId ?: JSONObject.NULL)
-                .put("title", playback.title)
-                .put("artist", playback.artist)
-                .put("thumbnail", activeThumb ?: JSONObject.NULL)
-                .put("codecLabel", playback.codecLabel)
-                .put("isOffline", playback.isOffline)
-                .put("isFavorite", isPlayerFav)
-                .put("isPlaying", playback.isPlaying)
-                .put("positionMs", playback.positionMs)
-                .put("durationMs", playback.durationMs)
-                .put("smartShuffle", playback.smartShuffle)
-                .put("repeatMode", playback.repeatMode)
-                .put("speed", playback.speed.toDouble())
-                .put("sleepMode", playback.sleepMode)
-                .put("sleepRemainingSec", playback.sleepRemainingSec)
-                .put("crossfadeSec", playback.crossfadeSec)
-        )
-
-        // Synced/Plain lyrics for currently playing track
-        val activeSynced = currentTrackEntity?.lyricsSynced
-            ?: ephLyr?.takeIf { it.first == playback.trackId }?.second?.syncedLyrics
-        val activePlain = currentTrackEntity?.lyricsPlain
-            ?: ephLyr?.takeIf { it.first == playback.trackId }?.second?.plainLyrics
-        root.put(
-            "lyrics",
-            JSONObject()
-                .put("trackId", playback.trackId ?: JSONObject.NULL)
-                .put("isLoading", lyrLoad)
-                .put("synced", activeSynced ?: JSONObject.NULL)
-                .put("plain", activePlain ?: JSONObject.NULL)
-        )
-
-        // Online search results
-        root.put("isSearching", searching)
-        val searchArr = JSONArray()
-        sr.forEach { item ->
-            val cachedMatch = allTracks.firstOrNull { it.videoId == item.videoId && it.cacheState == CacheState.CACHED }
-            val isFavMatch = allTracks.any { it.videoId == item.videoId && it.isFavorite }
-            searchArr.put(
-                JSONObject()
-                    .put("videoId", item.videoId)
-                    .put("title", item.title)
-                    .put("artist", item.artist)
-                    .put("durationSec", item.durationSec)
-                    .put("durationText", YouTubeExtractor.formatDuration(item.durationSec))
-                    .put("thumbnail", item.thumbnailUrl ?: JSONObject.NULL)
-                    .put("isCached", cachedMatch != null)
-                    .put("isFavorite", isFavMatch)
-            )
-        }
-        root.put("searchResults", searchArr)
-
-        // 109 Hz Wrapped listening stats
-        val uniqueTracks = allTracks.distinctBy { it.videoId }
-        val totalPlays = uniqueTracks.sumOf { it.playCount }
-        val totalMinutes = uniqueTracks.sumOf { (it.playCount.toLong() * it.durationSec) } / 60L
-        val topArtistsArr = JSONArray()
-        uniqueTracks
-            .filter { it.playCount > 0 || it.isFavorite }
-            .groupBy { it.artist.ifBlank { "YouTube" } }
-            .map { (artist, list) -> Triple(artist, list.sumOf { it.playCount }, list.firstOrNull()?.let { thumbUrlFor(it) }) }
-            .sortedByDescending { it.second }
-            .take(6)
-            .forEach { (artist, plays, thumb) ->
-                topArtistsArr.put(
-                    JSONObject()
-                        .put("artist", artist)
-                        .put("plays", plays)
-                        .put("thumbnail", thumb ?: JSONObject.NULL)
-                )
-            }
-        val topTracksArr = JSONArray()
-        uniqueTracks
-            .filter { it.playCount > 0 }
-            .sortedByDescending { it.playCount }
-            .take(5)
-            .forEach { tr -> topTracksArr.put(trackToJson(tr)) }
-        root.put(
-            "stats",
-            JSONObject()
-                .put("totalPlays", totalPlays)
-                .put("totalMinutes", totalMinutes)
-                .put("cachedCount", uniqueTracks.count { it.cacheState == CacheState.CACHED })
-                .put("totalUniqueTracks", uniqueTracks.size)
-                .put("favoriteCount", uniqueTracks.count { it.isFavorite })
-                .put("topArtists", topArtistsArr)
-                .put("topTracks", topTracksArr)
-        )
-
-        val bandsArr = JSONArray()
-        dsp.bands.forEach { b ->
-            bandsArr.put(
-                JSONObject()
-                    .put("index", b.index)
-                    .put("freqHz", b.centerFreqHz)
-                    .put("levelMb", b.levelMb)
-                    .put("minMb", b.minMb)
-                    .put("maxMb", b.maxMb)
-            )
-        }
-        root.put(
-            "dsp",
-            JSONObject()
-                .put("enabled", dsp.enabled)
-                .put("presetId", dsp.presetId)
-                .put("bassStrength", dsp.bassStrength)
-                .put("loudnessGainMb", dsp.loudnessGainMb)
-                .put("bands", bandsArr)
-        )
-
-        root.put(
-            "ota",
-            JSONObject()
-                .put("manifestUrl", otaState.manifestUrl)
-                .put("activeVersion", otaState.activeVersion)
-                .put("availableVersion", otaState.availableVersion ?: JSONObject.NULL)
-                .put("availableNotes", otaState.availableNotes)
-                .put("isCustomBundleActive", otaState.isCustomBundleActive)
-                .put("isChecking", otaState.isChecking)
-                .put("lastStatus", otaState.lastStatus)
-        )
-
-        return root.toString()
-    }
-
-    private fun trackToJson(tr: TrackEntity): JSONObject =
-        JSONObject()
-            .put("id", tr.id)
-            .put("playlistId", tr.playlistId)
-            .put("videoId", tr.videoId)
-            .put("title", tr.title)
-            .put("artist", tr.artist)
-            .put("durationSec", tr.durationSec)
-            .put("durationText", YouTubeExtractor.formatDuration(tr.durationSec))
-            .put("thumbnail", thumbUrlFor(tr) ?: JSONObject.NULL)
-            .put("codec", tr.codecInfo ?: "")
-            .put("bitrateKbps", tr.bitrateKbps)
-            .put("fileSizeBytes", tr.fileSizeBytes)
-            .put("cacheProgress", tr.cacheProgress)
-            .put("cacheState", tr.cacheState.name)
-            .put("isFavorite", tr.isFavorite)
-            .put("lastPlayedAt", tr.lastPlayedAt)
-            .put("playCount", tr.playCount)
-            .put("error", tr.errorMessage ?: JSONObject.NULL)
-
-    private fun thumbUrlFor(track: TrackEntity): String? {
-        val rawPath = track.localThumbPath?.takeIf { it.isNotBlank() }
-        if (rawPath != null) {
-            val exists = thumbExistsCache.getOrPut(rawPath) {
-                val f = File(rawPath)
-                f.isFile && f.length() > 0L
-            }
-            if (exists) {
-                return "https://appassets.androidplatform.net/thumbs/${File(rawPath).name}"
-            }
-        }
-        return track.thumbnailUrl
     }
 
     @JavascriptInterface
@@ -651,12 +296,22 @@ class NativeAudioBridge(
             val qual = qualityPref.value
             val sr = searchResults.value
             val searching = isSearching.value
-            val lyrLoad = lyricsLoading.value
-            val ephLyr = ephemeralLyrics.value
             val json = withContext(Dispatchers.Default) {
-                buildStateJson(
-                    playlists, tracks, selPl, sync, playback, dsp, otaSt, imp, toast, qual,
-                    sr, searching, lyrLoad, ephLyr, qSnap
+                serializer.buildStateJson(
+                    playlists = playlists,
+                    allTracks = tracks,
+                    selPlId = selPl,
+                    sync = sync,
+                    playback = playback,
+                    dsp = dsp,
+                    otaState = otaSt,
+                    importing = imp,
+                    toast = toast,
+                    quality = qual,
+                    cacheBytes = repo.cacheManager.totalCacheBytes(),
+                    sr = sr,
+                    searching = searching,
+                    queueSnapshot = qSnap
                 )
             }
             pushStateToWeb(json)
@@ -1341,74 +996,15 @@ class NativeAudioBridge(
         }
     }
 
-    @JavascriptInterface
-    fun fetchLyrics(trackId: String) {
-        lyricsJob?.cancel()
-        lyricsJob = scope.launch {
-            lyricsLoading.value = true
-            try {
-                val stored = repo.fetchAndSaveLyrics(trackId)
-                if (stored != null) return@launch
-
-                // Fallback for online-streamed tracks not yet saved to Room
-                val snap = PlaybackService.snapshot.value
-                if (snap.trackId == trackId && snap.title.isNotBlank()) {
-                    val res = com.ytaudio.offline.data.network.LyricsClient.fetchLyrics(
-                        rawTitle = snap.title,
-                        rawArtist = snap.artist,
-                        durationSec = snap.durationMs / 1000L
-                    )
-                    if (res != null) {
-                        ephemeralLyrics.value = trackId to res
-                    } else {
-                        toastMessage.value = "Chưa tìm thấy lời bài hát này trên LRCLIB."
-                    }
-                } else {
-                    toastMessage.value = "Chưa tìm thấy lời bài hát này trên LRCLIB."
-                }
-            } catch (_: Throwable) {
-                toastMessage.value = "Không thể tải lời bài hát lúc này."
-            } finally {
-                lyricsLoading.value = false
-            }
-        }
-    }
-
-    private fun buildLocalMediaItem(track: TrackEntity): MediaItem {
-        val fileUri = Uri.fromFile(File(track.localAudioPath!!))
-        val artworkUri = track.localThumbPath?.let { File(it) }?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
-            ?: track.thumbnailUrl?.let { Uri.parse(it) }
-        val codecLabel = if (track.bitrateKbps > 0 && !track.codecInfo.isNullOrBlank()) {
-            "${track.codecInfo.uppercase()} · ${track.bitrateKbps} KBPS"
-        } else {
-            track.codecInfo?.uppercase() ?: "OFFLINE"
-        }
-        val extras = Bundle().apply {
-            putBoolean("is_offline", true)
-            putString("playlist_id", track.playlistId)
-            putString("thumb_url", thumbUrlFor(track))
-            putString("codec_label", codecLabel)
-        }
-        return MediaItem.Builder()
-            .setMediaId(track.id)
-            .setUri(fileUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setArtworkUri(artworkUri)
-                    .setExtras(extras)
-                    .build()
-            )
-            .build()
-    }
+    private fun buildLocalMediaItem(track: TrackEntity): MediaItem =
+        PlaybackService.buildLocalMediaItem(track)
 
     private fun buildStreamMediaItem(track: TrackEntity, streamUrl: String, codecLabel: String): MediaItem {
         val artworkUri = track.thumbnailUrl?.let { Uri.parse(it) }
         val extras = Bundle().apply {
             putBoolean("is_offline", false)
             putString("playlist_id", track.playlistId)
-            putString("thumb_url", thumbUrlFor(track))
+            putString("thumb_url", serializer.thumbUrlFor(track))
             putString("codec_label", codecLabel.uppercase())
         }
         return MediaItem.Builder()

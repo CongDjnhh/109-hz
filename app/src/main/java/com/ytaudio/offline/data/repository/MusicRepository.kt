@@ -403,20 +403,6 @@ class MusicRepository(
         return entity
     }
 
-    suspend fun fetchAndSaveLyrics(trackId: String): com.ytaudio.offline.data.network.LyricsResult? {
-        val track = trackDao.getById(trackId) ?: return null
-        if (!track.lyricsSynced.isNullOrBlank() || !track.lyricsPlain.isNullOrBlank()) {
-            return com.ytaudio.offline.data.network.LyricsResult(track.lyricsSynced, track.lyricsPlain)
-        }
-        val res = com.ytaudio.offline.data.network.LyricsClient.fetchLyrics(
-            rawTitle = track.title,
-            rawArtist = track.artist,
-            durationSec = track.durationSec
-        ) ?: return null
-        trackDao.updateLyricsByVideoId(track.videoId, res.syncedLyrics, res.plainLyrics)
-        return res
-    }
-
     suspend fun restoreLibraryBackup(raw: String): Pair<Int, Int> {
         require(raw.length <= 10_000_000) { "File sao lưu quá lớn." }
         val root = JSONObject(raw)

@@ -247,8 +247,6 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
                 let thumb = (args[safe: 4] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 library.toggleFavoriteOnline(videoId: videoId, title: title, artist: artist, durationSec: duration, thumbnailUrl: thumb)
             }
-        case "fetchLyrics":
-            if let trackId = args.first as? String { library.fetchLyrics(trackId: trackId) }
         case "recacheTrack":
             if let id = args.first as? String { library.recacheTrack(id) }
         case "removeTrackCache":

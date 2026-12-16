@@ -76,9 +76,6 @@ final class LibraryManager {
     private(set) var otaState = OtaState()
     private(set) var searchResults: [YouTubeSearchResult] = []
     private(set) var isSearching = false
-    private(set) var lyricsLoading = false
-    private(set) var lyricsTrackId: String? = nil
-    private(set) var activeLyrics: LyricsResult? = nil
 
     private let libraryFileURL: URL
     private let audioDirURL: URL
@@ -88,7 +85,6 @@ final class LibraryManager {
 
     private var syncTask: Task<Void, Never>? = nil
     private var searchTask: Task<Void, Never>? = nil
-    private var lyricsTask: Task<Void, Never>? = nil
     private var saveDebounceTask: Task<Void, Never>? = nil
 
     init(
@@ -281,54 +277,6 @@ final class LibraryManager {
         }
         saveStore()
         setToast(favorite ? "Đã thêm vào Yêu thích." : "Đã bỏ khỏi Yêu thích.")
-    }
-
-    func fetchLyrics(trackId: String) {
-        guard let track = store.tracks.first(where: { $0.id == trackId }) ?? player.currentTrack else { return }
-        lyricsTask?.cancel()
-        lyricsLoading = true
-        lyricsTrackId = trackId
-        activeLyrics = nil
-        onStateChanged?()
-        lyricsTask = Task { [weak self] in
-            guard let self else { return }
-            var components = URLComponents(string: "https://lrclib.net/api/get")!
-            components.queryItems = [
-                URLQueryItem(name: "track_name", value: track.title),
-                URLQueryItem(name: "artist_name", value: track.artist),
-                URLQueryItem(name: "duration", value: String(track.durationSec))
-            ]
-            do {
-                var request = URLRequest(url: components.url!)
-                request.setValue("109Hz-iOS/3.2.1", forHTTPHeaderField: "User-Agent")
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    throw YouTubeError.networkError("Chưa tìm thấy lời bài hát.")
-                }
-                let lyrics = LyricsResult(
-                    syncedLyrics: json["syncedLyrics"] as? String,
-                    plainLyrics: json["plainLyrics"] as? String
-                )
-                await MainActor.run {
-                    guard !Task.isCancelled, self.lyricsTrackId == trackId else { return }
-                    self.activeLyrics = lyrics
-                    self.lyricsLoading = false
-                    self.lyricsTask = nil
-                    self.onStateChanged?()
-                }
-            } catch {
-                await MainActor.run {
-                    guard !Task.isCancelled, self.lyricsTrackId == trackId else { return }
-                    self.activeLyrics = nil
-                    self.lyricsLoading = false
-                    self.lyricsTask = nil
-                    self.setToast("Chưa tìm thấy lời bài hát này.")
-                    self.onStateChanged?()
-                }
-            }
-        }
     }
 
     private func makeTrack(id: String, playlistId: String, videoId: String, title: String, artist: String, durationSec: Int, thumbnailUrl: String?) -> TrackItem {
@@ -1023,13 +971,6 @@ final class LibraryManager {
                 "isFavorite": matching.contains(where: { $0.isFavorite })
             ]
         }
-        let lyricsObject: [String: Any] = [
-            "trackId": lyricsTrackId ?? NSNull(),
-            "isLoading": lyricsLoading,
-            "synced": activeLyrics?.syncedLyrics ?? NSNull(),
-            "plain": activeLyrics?.plainLyrics ?? NSNull()
-        ]
-
         let root: [String: Any] = [
             "activePlaylistId": activeId ?? NSNull(),
             "isImporting": isImporting,
@@ -1042,7 +983,6 @@ final class LibraryManager {
             "history": histTracks.map(trackDict),
             "searchResults": onlineSearchArr,
             "isSearching": isSearching,
-            "lyrics": lyricsObject,
             "queue": queueArr,
             "currentQueueIndex": player.currentIndex,
             "sync": [
