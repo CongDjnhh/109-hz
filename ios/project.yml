@@ -60,6 +60,7 @@ targets:
       - target: 109Hz
     settings:
       base:
+        PRODUCT_MODULE_NAME: "OneZeroNineHzTests"
         PRODUCT_BUNDLE_IDENTIFIER: "com.ytaudio.offline.ios.tests"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/109Hz.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/109Hz"
         BUNDLE_LOADER: "$(TEST_HOST)"
