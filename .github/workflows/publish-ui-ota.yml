@@ -45,7 +45,7 @@ jobs:
           sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
           ver_file = Path("VERSION")
-          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.3.1"
+          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.3.2"
           changed = subprocess.run(
               ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
               capture_output=True, text=True

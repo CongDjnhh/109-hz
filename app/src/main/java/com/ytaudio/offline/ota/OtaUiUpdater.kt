@@ -404,8 +404,8 @@ class OtaUiUpdater(
          */
         const val DEFAULT_OTA_PUBLIC_KEY_PEM =
             "-----BEGIN PUBLIC KEY-----\n" +
-                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4v1vF2rK3M5xJ7n9Q2wR6tY8uI0o\n" +
-                "P4aS6dF8gH0jK2lZ4xC6vB8nM0qW2eR4tY6uI8oP0aS2dF4gH6jK8lZ0xA==\n" +
+                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPboyTRVrBAe1h+rSiI2YfBxHGXGb\n" +
+                "WAErb0RxPSBPeTQy+nPVzZkk4gHUh/zb4VwZ2/ARhkPG2eRCo+0erfs36A==\n" +
                 "-----END PUBLIC KEY-----"
 
         fun normalizeInputUrl(raw: String): String {

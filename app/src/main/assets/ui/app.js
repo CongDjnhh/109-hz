@@ -375,7 +375,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.3.1";
+    const ver = s.ota ? s.ota.activeVersion : "3.3.2";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });

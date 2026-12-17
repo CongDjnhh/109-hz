@@ -49,7 +49,7 @@ final class OtaUpdater {
             let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "3.3.1"
+        return "3.3.2"
     }()
     static let defaultManifestUrl = "https://congdjnhh.github.io/109-hz/manifest.json"
     static let maxManifestBytes = 256 * 1024
@@ -61,8 +61,8 @@ final class OtaUpdater {
     /// Embedded ECDSA P-256 public key (SPKI PEM). Must match the private key in `OTA_SIGNING_PRIVATE_KEY_PEM`.
     static let defaultPublicKeyPem = """
     -----BEGIN PUBLIC KEY-----
-    MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE4v1vF2rK3M5xJ7n9Q2wR6tY8uI0o
-    P4aS6dF8gH0jK2lZ4xC6vB8nM0qW2eR4tY6uI8oP0aS2dF4gH6jK8lZ0xA==
+    MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPboyTRVrBAe1h+rSiI2YfBxHGXGb
+    WAErb0RxPSBPeTQy+nPVzZkk4gHUh/zb4VwZ2/ARhkPG2eRCo+0erfs36A==
     -----END PUBLIC KEY-----
     """
 
