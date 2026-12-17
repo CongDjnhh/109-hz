@@ -375,7 +375,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.3.0";
+    const ver = s.ota ? s.ota.activeVersion : "3.3.1";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -434,6 +434,15 @@
     setMetric("offline-track-count", cachedCount.toLocaleString("vi-VN"));
     setMetric("offline-playlist-count", playlists.length.toLocaleString("vi-VN"));
     setMetric("offline-cache-size", formatBytes(Number(s.cacheBytes || 0)));
+
+    const featureArt = document.getElementById("home-feature-art");
+    if (featureArt) {
+      featureArt.querySelectorAll("img").forEach(function (img) { img.remove(); });
+      const featureTrack = (s.history || [])[0] || (s.favorites || [])[0] || null;
+      const featurePlaylist = playlists[0] || null;
+      const featureThumb = (featureTrack && featureTrack.thumbnail) || (featurePlaylist && featurePlaylist.thumbnail);
+      if (featureThumb) setSafeImage(featureArt, featureThumb, "offline-feature-cover");
+    }
 
     const quickGrid = document.getElementById("home-quick-grid");
     if (quickGrid) {
