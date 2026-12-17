@@ -96,7 +96,7 @@ jobs:
           EOF
         env:
           OTA_NOTES: ${{ github.event.inputs.notes || 'Cập nhật giao diện 109 Hz' }}
-          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
+          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_Private }}
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist_ota
