@@ -337,7 +337,7 @@ final class LibraryManager {
             "speed": Double(player.speed),
             "sleepMode": player.sleepMode,
             "sleepRemainingSec": player.sleepRemainingSec,
-            "crossfadeSec": player.crossfadeSec
+            "crossfadeSec": player.crossfadeSeconds
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {
