@@ -375,7 +375,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.3.2";
+    const ver = s.ota ? s.ota.activeVersion : "3.3.3";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -1392,6 +1392,11 @@
     document.getElementById("np-title").textContent = p.title;
     document.getElementById("np-artist").textContent = p.artist;
     document.getElementById("np-codec-pill").textContent = p.codecLabel || (p.isOffline ? "109 HZ · OFFLINE" : "STREAM");
+    const listeningLabel = document.getElementById("np-listening-label");
+    listeningLabel.textContent = p.isPlaying
+      ? (p.isOffline ? "Đang phát · Có thể nghe ngoại tuyến" : "Đang phát · Phát trực tuyến")
+      : (p.isOffline ? "Đã lưu trên thiết bị · Sẵn sàng nghe offline" : "Đang tạm dừng");
+    document.getElementById("np-listening-status").classList.toggle("is-playing", Boolean(p.isPlaying));
 
     const npFavBtn = document.getElementById("np-fav-btn");
     npFavBtn.classList.toggle("is-fav", Boolean(p.isFavorite));
@@ -1399,6 +1404,7 @@
 
     const qCount = (s.queue || []).length;
     document.getElementById("btn-np-queue").textContent = qCount > 0 ? "Hàng đợi (" + qCount + ")" : "Hàng đợi";
+    document.getElementById("np-queue-count").textContent = String(qCount);
 
     const pct = p.durationMs > 0 ? Math.min(100, (p.positionMs / p.durationMs) * 100) : 0;
     document.getElementById("mini-progress-line").style.width = pct.toFixed(1) + "%";
@@ -1797,6 +1803,11 @@
   }
 
   document.getElementById("btn-np-queue").addEventListener("click", function () {
+    openModal("Hàng đợi phát", function (body) {
+      renderQueueBody(body, uiState.native);
+    }, { isQueue: true });
+  });
+  document.getElementById("btn-np-queue-inline").addEventListener("click", function () {
     openModal("Hàng đợi phát", function (body) {
       renderQueueBody(body, uiState.native);
     }, { isQueue: true });

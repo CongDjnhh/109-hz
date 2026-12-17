@@ -234,6 +234,16 @@ test("boots with mock bridge, renders native state, and dispatches playback & fa
   await expect(page.locator("#mini-title")).toHaveText("Elegie");
   await expect(page.locator("#mini-play-btn")).toHaveClass(/is-playing/);
 
+  await page.locator("#mini-tap-area").click();
+  await expect(page.locator("#now-playing-sheet")).toHaveClass(/is-open/);
+  await expect(page.locator("#np-listening-label")).toHaveText("Đang phát · Có thể nghe ngoại tuyến");
+  await expect(page.locator("#np-queue-count")).toHaveText("1");
+  await page.locator("#btn-np-queue-inline").click();
+  await expect(page.locator("#modal-backdrop")).toBeVisible();
+  await expect(page.locator("#modal-title")).toHaveText("Hàng đợi phát");
+  await page.locator("#btn-modal-close").click();
+  await page.locator("#btn-close-np").click();
+
   // Mini-player should not overlap bottom navigation
   const miniBox = await page.locator("#mini-player").boundingBox();
   const navBox = await page.locator("#bottom-nav").boundingBox();

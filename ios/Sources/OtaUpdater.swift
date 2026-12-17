@@ -49,7 +49,7 @@ final class OtaUpdater {
             let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "3.3.2"
+        return "3.3.3"
     }()
     static let defaultManifestUrl = "https://congdjnhh.github.io/109-hz/manifest.json"
     static let maxManifestBytes = 256 * 1024
