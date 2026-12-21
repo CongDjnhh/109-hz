@@ -44,8 +44,7 @@ jobs:
                       zf.write(f, arcname=f.relative_to(ui_dir).as_posix())
           sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
-          ver_file = Path("VERSION")
-          base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.3.3"
+          base_ver = "3.3.3"
           min_native = "3.3.3"
           version = f"{base_ver}-ota.{run_num}"
           notes = os.environ.get("OTA_NOTES", "Cập nhật giao diện 109 Hz")

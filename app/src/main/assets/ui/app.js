@@ -852,7 +852,7 @@
     const isEnabled = opts.isEnabled || function () { return true; };
     const onReorder = opts.onReorder;
     const LONG_PRESS_MS = 260;
-    const CANCEL_MOVE_PX = 8;
+    const CANCEL_MOVE_PX = 16;
 
     let timer = null;
     let activePointerId = null;
@@ -940,15 +940,28 @@
       targetIdx = idx;
       draggedEl = row;
 
-      timer = setTimeout(function () {
+      const onHandle = Boolean(e.target.closest(".drag-handle"));
+
+      function startDrag() {
         if (!draggedEl || activePointerId === null) return;
         dragging = true;
         draggedEl.classList.add("is-dragging");
         container.classList.add("drag-active-list");
         triggerHaptic("confirm");
         try { draggedEl.setPointerCapture(activePointerId); } catch (err) {}
-      }, LONG_PRESS_MS);
+      }
+
+      if (onHandle) {
+        e.preventDefault();
+        startDrag();
+      } else {
+        timer = setTimeout(startDrag, LONG_PRESS_MS);
+      }
     });
+
+    container.addEventListener("touchmove", function (e) {
+      if (dragging) e.preventDefault();
+    }, { passive: false });
 
     container.addEventListener("pointermove", function (e) {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
@@ -1478,7 +1491,11 @@
     status.className = "tr-status";
     if (tr.cacheState === "CACHED") {
       status.classList.add("is-cached");
-      status.textContent = "✓";
+      status.innerHTML =
+        '<svg class="offline-tick-svg" viewBox="0 0 24 24" width="20" height="20" aria-label="Đã tải offline">' +
+        '<circle cx="12" cy="12" r="10.5" fill="#1ED760"/>' +
+        '<path d="M8 12.4l2.7 2.7 5.5-5.8" fill="none" stroke="#0B0E11" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+        "</svg>";
       status.title = "Sẵn sàng Offline";
     } else if (tr.cacheState === "CACHING") {
       status.classList.add("is-caching");
@@ -1919,6 +1936,10 @@
             }
           },
           {
+            label: "✨ Tùy chỉnh Tên & Biểu tượng App",
+            fn: function () { openBrandCustomizeModal(); }
+          },
+          {
             label: "🎨 Chọn Giao diện Màu (15 Theme)",
             fn: function () { openThemeModal(); }
           },
@@ -1944,6 +1965,226 @@
       });
     });
   }
+
+  const BRAND_STORAGE_KEY = "hz109_custom_brand_v1";
+  const BRAND_PRESET_ICONS = [
+    {
+      id: "wave",
+      label: "Sóng âm",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="3" y="9" width="2.5" height="6" rx="1.25"/><rect x="7.5" y="5" width="2.5" height="14" rx="1.25"/><rect x="12" y="2.5" width="2.5" height="19" rx="1.25"/><rect x="16.5" y="6.5" width="2.5" height="11" rx="1.25"/><rect x="21" y="9.5" width="2.5" height="5" rx="1.25"/></svg>'
+    },
+    {
+      id: "vinyl",
+      label: "Đĩa Vinyl",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 6a6 6 0 0 1 6 6"/></svg>'
+    },
+    {
+      id: "headphone",
+      label: "Tai nghe",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>'
+    },
+    {
+      id: "note",
+      label: "Nốt nhạc",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>'
+    },
+    {
+      id: "bolt",
+      label: "Tia sét",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>'
+    },
+    {
+      id: "diamond",
+      label: "Kim cương",
+      svg: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12l4 6-10 12L2 9l4-6z"/><path d="M2 9h20"/></svg>'
+    }
+  ];
+
+  function loadCustomBrand() {
+    try {
+      const raw = localStorage.getItem(BRAND_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch (_) {}
+    return { name: "109 Hz", subtitle: "Studio · Chạm để mở Menu", iconId: "wave", customImage: "" };
+  }
+
+  function applyCustomBrand(brand) {
+    const b = brand || loadCustomBrand();
+    const name = String(b.name || "109 Hz").trim() || "109 Hz";
+    const subtitle = String(b.subtitle || "Studio · Chạm để mở Menu").trim() || "Studio · Chạm để mở Menu";
+    const titleEl = document.querySelector(".app-title");
+    if (titleEl) {
+      titleEl.innerHTML = "";
+      titleEl.appendChild(document.createTextNode(name + " "));
+      const caret = document.createElement("span");
+      caret.className = "logo-caret";
+      caret.setAttribute("aria-hidden", "true");
+      caret.textContent = "▾";
+      titleEl.appendChild(caret);
+    }
+    const subEl = document.querySelector(".app-subtitle");
+    if (subEl) subEl.textContent = subtitle;
+    document.title = name;
+    const badgeEl = document.querySelector(".logo-badge");
+    if (badgeEl) {
+      if (b.customImage && String(b.customImage).startsWith("data:image/")) {
+        badgeEl.innerHTML = "";
+        const img = document.createElement("img");
+        img.src = b.customImage;
+        img.alt = name;
+        img.className = "logo-custom-img";
+        badgeEl.appendChild(img);
+      } else {
+        const preset = BRAND_PRESET_ICONS.find(function (p) { return p.id === b.iconId; }) || BRAND_PRESET_ICONS[0];
+        badgeEl.innerHTML = preset.svg;
+      }
+    }
+  }
+
+  function openBrandCustomizeModal() {
+    const cur = loadCustomBrand();
+    let selectedIconId = cur.iconId || "wave";
+    let customImage = cur.customImage || "";
+
+    openModal("Tùy chỉnh Tên & Biểu tượng App", function (body) {
+      const wrap = document.createElement("div");
+      wrap.className = "brand-editor";
+
+      const nameLabel = document.createElement("label");
+      nameLabel.className = "brand-field-label";
+      nameLabel.textContent = "Tên ứng dụng";
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "input-field";
+      nameInput.id = "brand-name-input";
+      nameInput.maxLength = 28;
+      nameInput.value = cur.name || "109 Hz";
+      nameInput.placeholder = "VD: 109 Hz, Studio của tôi...";
+
+      const subLabel = document.createElement("label");
+      subLabel.className = "brand-field-label";
+      subLabel.textContent = "Phụ đề dưới tên";
+      const subInput = document.createElement("input");
+      subInput.type = "text";
+      subInput.className = "input-field";
+      subInput.id = "brand-subtitle-input";
+      subInput.maxLength = 42;
+      subInput.value = cur.subtitle || "Studio · Chạm để mở Menu";
+
+      const iconLabel = document.createElement("div");
+      iconLabel.className = "brand-field-label";
+      iconLabel.textContent = "Chọn biểu tượng Studio";
+      const grid = document.createElement("div");
+      grid.className = "brand-icon-grid";
+
+      function refreshGrid() {
+        grid.querySelectorAll(".brand-icon-chip").forEach(function (btn) {
+          btn.classList.toggle("is-active", !customImage && btn.dataset.iconId === selectedIconId);
+        });
+      }
+
+      BRAND_PRESET_ICONS.forEach(function (preset) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "brand-icon-chip";
+        btn.dataset.iconId = preset.id;
+        btn.innerHTML = '<span class="brand-icon-preview">' + preset.svg + "</span><span>" + preset.label + "</span>";
+        btn.addEventListener("click", function () {
+          selectedIconId = preset.id;
+          customImage = "";
+          refreshGrid();
+          triggerHaptic("tick");
+        });
+        grid.appendChild(btn);
+      });
+      refreshGrid();
+
+      const uploadRow = document.createElement("div");
+      uploadRow.className = "brand-upload-row";
+      const fileInp = document.createElement("input");
+      fileInp.type = "file";
+      fileInp.accept = "image/*";
+      fileInp.hidden = true;
+      const uploadBtn = document.createElement("button");
+      uploadBtn.type = "button";
+      uploadBtn.className = "btn-ghost";
+      uploadBtn.textContent = "🖼️ Chọn ảnh biểu tượng từ máy";
+      uploadBtn.addEventListener("click", function () { fileInp.click(); });
+      fileInp.addEventListener("change", function () {
+        const file = fileInp.files && fileInp.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          const img = new Image();
+          img.onload = function () {
+            const canvas = document.createElement("canvas");
+            canvas.width = 128;
+            canvas.height = 128;
+            const ctx = canvas.getContext("2d");
+            const size = Math.min(img.width, img.height);
+            const sx = (img.width - size) / 2;
+            const sy = (img.height - size) / 2;
+            ctx.drawImage(img, sx, sy, size, size, 0, 0, 128, 128);
+            customImage = canvas.toDataURL("image/png");
+            refreshGrid();
+            showToast("Đã chọn ảnh biểu tượng mới.");
+          };
+          img.src = String(reader.result || "");
+        };
+        reader.readAsDataURL(file);
+      });
+      uploadRow.appendChild(fileInp);
+      uploadRow.appendChild(uploadBtn);
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "brand-actions-row";
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "btn-ghost";
+      resetBtn.textContent = "Mặc định";
+      resetBtn.addEventListener("click", function () {
+        try { localStorage.removeItem(BRAND_STORAGE_KEY); } catch (_) {}
+        applyCustomBrand();
+        closeModal();
+        showToast("Đã khôi phục tên & biểu tượng mặc định.");
+      });
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn-gold";
+      saveBtn.id = "btn-save-brand";
+      saveBtn.textContent = "Lưu thay đổi";
+      saveBtn.addEventListener("click", function () {
+        const next = {
+          name: nameInput.value.trim() || "109 Hz",
+          subtitle: subInput.value.trim() || "Studio · Chạm để mở Menu",
+          iconId: selectedIconId,
+          customImage: customImage
+        };
+        try { localStorage.setItem(BRAND_STORAGE_KEY, JSON.stringify(next)); } catch (_) {}
+        applyCustomBrand(next);
+        closeModal();
+        triggerHaptic("confirm");
+        showToast("Đã cập nhật tên & biểu tượng App.");
+      });
+
+      actionsRow.appendChild(resetBtn);
+      actionsRow.appendChild(saveBtn);
+
+      wrap.appendChild(nameLabel);
+      wrap.appendChild(nameInput);
+      wrap.appendChild(subLabel);
+      wrap.appendChild(subInput);
+      wrap.appendChild(iconLabel);
+      wrap.appendChild(grid);
+      wrap.appendChild(uploadRow);
+      wrap.appendChild(actionsRow);
+      body.appendChild(wrap);
+    });
+  }
+
+  applyCustomBrand();
 
   try {
     applyTheme(localStorage.getItem("109hz_theme") || "obsidian-gold", false);
@@ -2202,28 +2443,6 @@
       const actions = document.createElement("div");
       actions.className = "queue-actions";
 
-      const upBtn = document.createElement("button");
-      upBtn.type = "button";
-      upBtn.className = "queue-icon-btn";
-      upBtn.textContent = "↑";
-      upBtn.disabled = item.index <= 0;
-      upBtn.setAttribute("aria-label", "Đẩy lên");
-      upBtn.addEventListener("click", function () {
-        triggerHaptic("tick");
-        if (bridge()) bridge().moveQueueItem(item.index, item.index - 1);
-      });
-
-      const downBtn = document.createElement("button");
-      downBtn.type = "button";
-      downBtn.className = "queue-icon-btn";
-      downBtn.textContent = "↓";
-      downBtn.disabled = item.index >= queue.length - 1;
-      downBtn.setAttribute("aria-label", "Đẩy xuống");
-      downBtn.addEventListener("click", function () {
-        triggerHaptic("tick");
-        if (bridge()) bridge().moveQueueItem(item.index, item.index + 1);
-      });
-
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "queue-icon-btn";
@@ -2235,8 +2454,6 @@
         if (bridge()) bridge().removeFromQueue(item.index);
       });
 
-      actions.appendChild(upBtn);
-      actions.appendChild(downBtn);
       actions.appendChild(rmBtn);
       row.appendChild(handle);
       row.appendChild(meta);

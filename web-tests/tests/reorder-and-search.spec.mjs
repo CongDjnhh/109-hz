@@ -118,9 +118,10 @@ test("removes YouTube share card, shows expanded search suggestions, and support
   const searchCall = await page.evaluate(() => window.__calls.find((c) => c.method === "searchOnline"));
   expect(searchCall).toEqual({ method: "searchOnline", args: ["mck chim sau"] });
 
-  // 3) Long-press drag reorder in Playlist calls moveTrackInPlaylist
+  // 3) Long-press drag reorder in Playlist calls moveTrackInPlaylist + offline green circle tick SVG renders
   await page.locator('.nav-btn[data-tab="library"]').click();
   await expect(page.locator("#playlist-drag-hint")).toBeVisible();
+  await expect(page.locator("#track-list .offline-tick-svg")).toHaveCount(3);
   const rows = page.locator("#track-list .track-row");
   const fromBox = await rows.nth(0).boundingBox();
   const toBox = await rows.nth(2).boundingBox();
@@ -134,11 +135,13 @@ test("removes YouTube share card, shows expanded search suggestions, and support
   const plMove = await page.evaluate(() => window.__calls.find((c) => c.method === "moveTrackInPlaylist"));
   expect(plMove).toEqual({ method: "moveTrackInPlaylist", args: ["pl1", 0, 2] });
 
-  // 4) Long-press drag reorder in Queue sheet calls moveQueueItem
+  // 4) Queue sheet has no redundant up/down arrow buttons & drag reorder calls moveQueueItem
   await page.locator("#mini-tap-area").click();
   await page.locator("#btn-np-queue-inline").click();
   const qRows = page.locator(".queue-list .queue-row");
   await expect(qRows).toHaveCount(3);
+  await expect(page.locator('.queue-list [aria-label="Đẩy lên"]')).toHaveCount(0);
+  await expect(page.locator('.queue-list [aria-label="Đẩy xuống"]')).toHaveCount(0);
   const qFrom = await qRows.nth(2).boundingBox();
   const qTo = await qRows.nth(0).boundingBox();
 
@@ -150,4 +153,14 @@ test("removes YouTube share card, shows expanded search suggestions, and support
 
   const qMove = await page.evaluate(() => window.__calls.find((c) => c.method === "moveQueueItem"));
   expect(qMove).toEqual({ method: "moveQueueItem", args: [2, 0] });
+
+  // 5) Customizing App name & icon updates header and persists in localStorage
+  await page.locator("#btn-modal-close").click();
+  await page.locator("#btn-close-np").click();
+  await page.locator("#btn-logo-menu").click();
+  await page.getByRole("button", { name: /Tùy chỉnh Tên & Biểu tượng App/ }).click();
+  await page.locator("#brand-name-input").fill("Dinh Studio");
+  await page.locator('.brand-icon-chip[data-icon-id="vinyl"]').click();
+  await page.locator("#btn-save-brand").click();
+  await expect(page.locator(".app-title")).toContainText("Dinh Studio");
 });
