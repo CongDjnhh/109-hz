@@ -46,13 +46,8 @@ jobs:
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
           ver_file = Path("VERSION")
           base_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "3.3.3"
-          changed = subprocess.run(
-              ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
-              capture_output=True, text=True
-          ).stdout.splitlines()
-          is_apk_release = "app/build.gradle.kts" in changed
-          version = base_ver if is_apk_release else f"{base_ver}-ota.{run_num}"
-          min_native = base_ver
+          min_native = "3.3.3"
+          version = f"{base_ver}-ota.{run_num}"
           notes = os.environ.get("OTA_NOTES", "Cập nhật giao diện 109 Hz")
 
           pem = os.environ.get("OTA_SIGNING_PRIVATE_KEY_PEM", "").strip()

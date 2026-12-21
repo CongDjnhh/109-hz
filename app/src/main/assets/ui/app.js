@@ -689,13 +689,37 @@
 
     if (rawQuery) {
       const live = (s && Array.isArray(s.searchSuggestions)) ? s.searchSuggestions : [];
-      if (!live.length) return;
+      const hasNativeSuggest = Boolean(bridge() && typeof bridge().fetchSearchSuggestions === "function");
+      let items = live;
+      let heading = "Đề xuất tìm kiếm từ YouTube";
+      if (!items.length && !hasNativeSuggest) {
+        const qNorm = normalizeText(rawQuery);
+        const fallback = [];
+        const seenFallback = new Set();
+        const addFallback = function (val) {
+          const clean = String(val || "").trim();
+          const key = normalizeText(clean);
+          if (!clean || !key.includes(qNorm) || seenFallback.has(key)) return;
+          seenFallback.add(key);
+          fallback.push(clean);
+        };
+        loadRecentSearches().forEach(addFallback);
+        if (s && Array.isArray(s.tracks)) {
+          s.tracks.forEach(function (t) {
+            addFallback(t.title);
+            addFallback(t.artist);
+          });
+        }
+        items = fallback.slice(0, 8);
+        heading = "Đề xuất nhanh từ thư viện & lịch sử";
+      }
+      if (!items.length) return;
       const head = document.createElement("div");
       head.className = "suggestion-section-head";
-      head.textContent = "Đề xuất tìm kiếm từ YouTube";
+      head.textContent = heading;
       panel.appendChild(head);
 
-      live.forEach(function (term) {
+      items.forEach(function (term) {
         const row = document.createElement("div");
         row.className = "suggestion-row";
 
@@ -1262,9 +1286,45 @@
       .replace(/đ/g, "d");
   }
 
+  const PLAYLIST_ORDER_STORAGE_KEY = "hz109_playlist_order_v1";
+
+  function loadPlaylistOrderMap() {
+    try {
+      const raw = localStorage.getItem(PLAYLIST_ORDER_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function savePlaylistOrder(playlistId, orderedIds) {
+    try {
+      const map = loadPlaylistOrderMap();
+      map[playlistId] = orderedIds;
+      localStorage.setItem(PLAYLIST_ORDER_STORAGE_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function applyLocalPlaylistOrder(playlistId, tracks) {
+    if (!playlistId || !Array.isArray(tracks) || tracks.length <= 1) return tracks;
+    const saved = loadPlaylistOrderMap()[playlistId];
+    if (!Array.isArray(saved) || !saved.length) return tracks;
+    const pos = new Map();
+    saved.forEach(function (id, idx) { pos.set(id, idx); });
+    return tracks.slice().sort(function (a, b) {
+      const pa = pos.has(a.id) ? pos.get(a.id) : Number.MAX_SAFE_INTEGER;
+      const pb = pos.has(b.id) ? pos.get(b.id) : Number.MAX_SAFE_INTEGER;
+      return pa - pb;
+    });
+  }
+
   function getFilteredTracks(s) {
     const filter = uiState.libraryFilter;
     let sourceTracks = s.tracks || [];
+    if (filter === "all" && s.activePlaylistId && !(bridge() && typeof bridge().moveTrackInPlaylist === "function")) {
+      sourceTracks = applyLocalPlaylistOrder(s.activePlaylistId, sourceTracks);
+    }
     if (filter === "offline") {
       sourceTracks = sourceTracks.filter(function (t) { return t.cacheState === "CACHED"; });
     } else if (filter === "favorites") {
@@ -1509,7 +1569,14 @@
         if (!cur || !cur.activePlaylistId) return;
         if (bridge() && typeof bridge().moveTrackInPlaylist === "function") {
           bridge().moveTrackInPlaylist(cur.activePlaylistId, fromIdx, toIdx);
+          return;
         }
+        const ids = virtualTracksRef.map(function (t) { return t.id; });
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= ids.length || toIdx >= ids.length || fromIdx === toIdx) return;
+        const moved = ids.splice(fromIdx, 1)[0];
+        ids.splice(toIdx, 0, moved);
+        savePlaylistOrder(cur.activePlaylistId, ids);
+        renderTracks(cur);
       }
     });
 
