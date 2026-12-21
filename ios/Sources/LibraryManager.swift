@@ -75,6 +75,7 @@ final class LibraryManager {
     private(set) var dsp = DspState()
     private(set) var otaState = OtaState()
     private(set) var searchResults: [YouTubeSearchResult] = []
+    private(set) var searchSuggestions: [String] = []
     private(set) var isSearching = false
 
     private let libraryFileURL: URL
@@ -85,6 +86,7 @@ final class LibraryManager {
 
     private var syncTask: Task<Void, Never>? = nil
     private var searchTask: Task<Void, Never>? = nil
+    private var suggestTask: Task<Void, Never>? = nil
     private var saveDebounceTask: Task<Void, Never>? = nil
 
     init(
@@ -206,10 +208,31 @@ final class LibraryManager {
         }
     }
 
+    func fetchSearchSuggestions(_ rawQuery: String) {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        suggestTask?.cancel()
+        guard !query.isEmpty else {
+            searchSuggestions = []
+            onStateChanged?()
+            return
+        }
+        suggestTask = Task { [weak self] in
+            guard let self else { return }
+            let suggestions = await YouTubeClient.shared.fetchSearchSuggestions(query: query, limit: 10)
+            guard !Task.isCancelled else { return }
+            self.searchSuggestions = suggestions
+            self.suggestTask = nil
+            self.onStateChanged?()
+        }
+    }
+
     func clearSearchResults() {
         searchTask?.cancel()
+        suggestTask?.cancel()
         searchTask = nil
+        suggestTask = nil
         searchResults = []
+        searchSuggestions = []
         isSearching = false
         onStateChanged?()
     }
@@ -775,6 +798,21 @@ final class LibraryManager {
         setToast("Đã thêm bài vào playlist.")
     }
 
+    func moveTrackInPlaylist(_ playlistId: String, fromIndex: Int, toIndex: Int) {
+        let indices = store.tracks.indices.filter { store.tracks[$0].playlistId == playlistId }
+        guard fromIndex >= 0, fromIndex < indices.count,
+              toIndex >= 0, toIndex < indices.count,
+              fromIndex != toIndex else { return }
+        var reordered = indices.map { store.tracks[$0] }
+        let moved = reordered.remove(at: fromIndex)
+        reordered.insert(moved, at: toIndex)
+        for (offset, targetIdx) in indices.enumerated() {
+            store.tracks[targetIdx] = reordered[offset]
+        }
+        saveStore()
+        onStateChanged?()
+    }
+
     func removeTrackFromPlaylist(_ trackId: String) {
         guard let index = store.tracks.firstIndex(where: { $0.id == trackId }) else { return }
         let removed = store.tracks.remove(at: index)
@@ -982,6 +1020,7 @@ final class LibraryManager {
             "favorites": favTracks.map(trackDict),
             "history": histTracks.map(trackDict),
             "searchResults": onlineSearchArr,
+            "searchSuggestions": searchSuggestions,
             "isSearching": isSearching,
             "queue": queueArr,
             "currentQueueIndex": player.currentIndex,

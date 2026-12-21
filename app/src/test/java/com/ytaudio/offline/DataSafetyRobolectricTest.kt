@@ -343,4 +343,34 @@ class DataSafetyRobolectricTest {
             orphanThumb.delete()
         }
     }
+
+    @Test
+    fun `moveTrackInPlaylist persists new sortOrder without data loss`() {
+        val context = ApplicationProvider.getApplicationContext<App>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = MusicRepository(context, db)
+            runBlocking {
+                db.playlistDao().upsert(
+                    PlaylistEntity("pl_ord", "https://youtube.com/playlist?list=pl_ord", "Order PL", "U", null, 3)
+                )
+                db.trackDao().upsertAll(
+                    listOf(
+                        TrackEntity("pl_ord__t1", "pl_ord", "t1", "https://youtube.com/watch?v=t1", "Track 1", "A", 100L, null, sortOrder = 0),
+                        TrackEntity("pl_ord__t2", "pl_ord", "t2", "https://youtube.com/watch?v=t2", "Track 2", "B", 110L, null, sortOrder = 1),
+                        TrackEntity("pl_ord__t3", "pl_ord", "t3", "https://youtube.com/watch?v=t3", "Track 3", "C", 120L, null, sortOrder = 2)
+                    )
+                )
+                assertTrue(repo.moveTrackInPlaylist("pl_ord", 2, 0))
+                val reordered = repo.getTracksForPlaylist("pl_ord")
+                assertEquals(listOf("pl_ord__t3", "pl_ord__t1", "pl_ord__t2"), reordered.map { it.id })
+                assertEquals(listOf(0, 1, 2), reordered.map { it.sortOrder })
+                assertFalse(repo.moveTrackInPlaylist("pl_ord", 0, 99))
+            }
+        } finally {
+            db.close()
+        }
+    }
 }

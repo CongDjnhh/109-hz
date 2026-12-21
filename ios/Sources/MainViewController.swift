@@ -216,10 +216,18 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
             if let trackId = args[safe: 0] as? String, let playlistId = args[safe: 1] as? String {
                 library.addTrackToPlaylist(trackId, playlistId)
             }
+        case "moveTrackInPlaylist":
+            if let playlistId = args[safe: 0] as? String,
+               let fromIdx = args[safe: 1] as? NSNumber,
+               let toIdx = args[safe: 2] as? NSNumber {
+                library.moveTrackInPlaylist(playlistId, fromIndex: fromIdx.intValue, toIndex: toIdx.intValue)
+            }
         case "removeTrackFromPlaylist":
             if let trackId = args.first as? String { library.removeTrackFromPlaylist(trackId) }
         case "searchOnline":
             if let query = args.first as? String { library.searchOnline(query) }
+        case "fetchSearchSuggestions":
+            if let query = args.first as? String { library.fetchSearchSuggestions(query) }
         case "clearSearchResults": library.clearSearchResults()
         case "playOnlineSearchResult":
             if let videoId = args[safe: 0] as? String,
@@ -336,8 +344,8 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
     (function() {
       const methods = [
         'requestState','clearToast','selectPlaylist','importLink','syncPlaylist','pauseSync','resumeSync',
-        'deletePlaylist','createPlaylist','renamePlaylist','addTrackToPlaylist','removeTrackFromPlaylist',
-        'searchOnline','clearSearchResults','playOnlineSearchResult','saveOnlineTrack','toggleFavoriteOnline','fetchLyrics',
+        'deletePlaylist','createPlaylist','renamePlaylist','addTrackToPlaylist','moveTrackInPlaylist','removeTrackFromPlaylist',
+        'searchOnline','fetchSearchSuggestions','clearSearchResults','playOnlineSearchResult','saveOnlineTrack','toggleFavoriteOnline',
         'recacheTrack','removeTrackCache','playTrack','playAll','playNextInQueue',
         'togglePlayPause','skipNext','skipPrevious','seekTo','toggleSmartShuffle','toggleFavorite',
         'playCollection','jumpToQueueIndex','removeFromQueue','moveQueueItem','clearUpcomingQueue',

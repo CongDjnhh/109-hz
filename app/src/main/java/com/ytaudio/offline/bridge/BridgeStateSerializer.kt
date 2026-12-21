@@ -135,6 +135,7 @@ internal class BridgeStateSerializer {
         cacheBytes: Long,
         sr: List<ResolvedTrack>,
         searching: Boolean,
+        searchSuggestions: List<String> = emptyList(),
         queueSnapshot: QueueSnapshot = QueueSnapshot(emptyList(), -1)
     ): String {
         val activePlaylistId = selPlId?.takeIf { id -> playlists.any { it.id == id } }
@@ -254,6 +255,10 @@ internal class BridgeStateSerializer {
             )
         }
         root.put("searchResults", searchArr)
+
+        val suggestArr = JSONArray()
+        searchSuggestions.forEach { suggestArr.put(it) }
+        root.put("searchSuggestions", suggestArr)
 
         val uniqueTracks = allTracks.distinctBy { it.videoId }
         val totalPlays = uniqueTracks.sumOf { it.playCount }

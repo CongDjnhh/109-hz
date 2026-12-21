@@ -246,6 +246,32 @@ object YouTubeExtractor {
             ?: error("Không tìm thấy luồng âm thanh phù hợp cho video này.")
     }
 
+    suspend fun fetchSearchSuggestions(query: String, limit: Int = 10): List<String> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.isBlank()) return@withContext emptyList()
+            runCatching {
+                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=vi&q=$encoded")
+                    .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                    .build()
+                OkHttpDownloader.instance.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val body = resp.body?.string().orEmpty()
+                    val root = org.json.JSONArray(body)
+                    val arr = root.optJSONArray(1) ?: return@use emptyList()
+                    val out = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotBlank() && s !in out) out.add(s)
+                        if (out.size >= limit) break
+                    }
+                    out
+                }
+            }.getOrDefault(emptyList())
+        }
+
     suspend fun searchYouTube(query: String, limit: Int = 20): List<ResolvedTrack> =
         withContext(Dispatchers.IO) {
             val clean = query.trim()

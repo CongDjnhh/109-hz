@@ -152,6 +152,31 @@ final class YouTubeClient {
         throw lastError
     }
 
+    func fetchSearchSuggestions(query: String, limit: Int = 10) async -> [String] {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=vi&q=\(encoded)") else {
+            return []
+        }
+        var req = URLRequest(url: url)
+        req.setValue(InnertubeConfig.webUserAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              root.count > 1,
+              let arr = root[1] as? [String] else {
+            return []
+        }
+        var seen = Set<String>()
+        return arr
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(max(0, limit))
+            .map { $0 }
+    }
+
     func searchVideos(query: String, limit: Int = 20) async throws -> [YouTubeSearchResult] {
         var req = URLRequest(url: InnertubeConfig.searchEndpoint)
         req.httpMethod = "POST"

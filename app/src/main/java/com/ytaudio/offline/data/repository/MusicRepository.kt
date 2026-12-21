@@ -332,6 +332,21 @@ class MusicRepository(
         true
     }
 
+    suspend fun moveTrackInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int): Boolean =
+        db.withTransaction {
+            val tracks = trackDao.getTracksForPlaylist(playlistId).toMutableList()
+            if (fromIndex !in tracks.indices || toIndex !in tracks.indices || fromIndex == toIndex) {
+                return@withTransaction false
+            }
+            val moved = tracks.removeAt(fromIndex)
+            tracks.add(toIndex, moved)
+            val reindexed = tracks.mapIndexed { index, track ->
+                if (track.sortOrder == index) track else track.copy(sortOrder = index)
+            }
+            trackDao.upsertAll(reindexed)
+            true
+        }
+
     suspend fun removeTrackFromPlaylist(trackId: String) {
         val track = trackDao.getById(trackId) ?: return
         val oldAudio = track.localAudioPath

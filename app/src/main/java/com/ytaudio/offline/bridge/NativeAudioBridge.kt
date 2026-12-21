@@ -60,9 +60,11 @@ class NativeAudioBridge(
     private val toastMessage = MutableStateFlow<String?>(null)
     private val qualityPref = MutableStateFlow(repo.getQualityPref())
     private val searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    private val searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     private val isSearching = MutableStateFlow(false)
 
     private var searchJob: Job? = null
+    private var suggestJob: Job? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -156,7 +158,9 @@ class NativeAudioBridge(
     private fun observeStateForJs() {
         // Channel 1: Library & metadata — only fires when library/sync/dsp/ota/search changes, builds JSON off main thread
         scope.launch {
-            val searchFlow = combine(searchResults, isSearching) { sr, searching -> sr to searching }
+            val searchFlow = combine(searchResults, isSearching, searchSuggestions) { sr, searching, suggestions ->
+                Triple(sr, searching, suggestions)
+            }
             combine(
                 repo.observePlaylists(),
                 repo.observeAllTracks(),
@@ -181,7 +185,7 @@ class NativeAudioBridge(
                 val toast = values[7] as String?
                 val quality = values[8] as AudioQualityPref
                 @Suppress("UNCHECKED_CAST")
-                val searchPair = values[9] as Pair<List<ResolvedTrack>, Boolean>
+                val searchTriple = values[9] as Triple<List<ResolvedTrack>, Boolean, List<String>>
 
                 lastPlaylists = playlists
                 lastTracks = allTracks
@@ -202,8 +206,9 @@ class NativeAudioBridge(
                         toast = toast,
                         quality = quality,
                         cacheBytes = repo.cacheManager.totalCacheBytes(),
-                        sr = searchPair.first,
-                        searching = searchPair.second,
+                        sr = searchTriple.first,
+                        searching = searchTriple.second,
+                        searchSuggestions = searchTriple.third,
                         queueSnapshot = queueSnapshot
                     )
                 }
@@ -296,6 +301,7 @@ class NativeAudioBridge(
             val qual = qualityPref.value
             val sr = searchResults.value
             val searching = isSearching.value
+            val suggestions = searchSuggestions.value
             val json = withContext(Dispatchers.Default) {
                 serializer.buildStateJson(
                     playlists = playlists,
@@ -311,6 +317,7 @@ class NativeAudioBridge(
                     cacheBytes = repo.cacheManager.totalCacheBytes(),
                     sr = sr,
                     searching = searching,
+                    searchSuggestions = suggestions,
                     queueSnapshot = qSnap
                 )
             }
@@ -873,9 +880,25 @@ class NativeAudioBridge(
     }
 
     @JavascriptInterface
+    fun fetchSearchSuggestions(query: String) {
+        val clean = query.trim()
+        suggestJob?.cancel()
+        if (clean.isBlank()) {
+            searchSuggestions.value = emptyList()
+            return
+        }
+        suggestJob = scope.launch {
+            val suggestions = YouTubeExtractor.fetchSearchSuggestions(clean, 10)
+            searchSuggestions.value = suggestions
+        }
+    }
+
+    @JavascriptInterface
     fun clearSearchResults() {
         searchJob?.cancel()
+        suggestJob?.cancel()
         searchResults.value = emptyList()
+        searchSuggestions.value = emptyList()
         isSearching.value = false
     }
 
@@ -985,6 +1008,14 @@ class NativeAudioBridge(
             val added = repo.addTrackToPlaylist(trackId, targetPlaylistId)
             haptic("confirm")
             toastMessage.value = if (added) "Đã thêm bài vào playlist." else "Bài hát đã có trong playlist này."
+        }
+    }
+
+    @JavascriptInterface
+    fun moveTrackInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
+        scope.launch {
+            val moved = repo.moveTrackInPlaylist(playlistId, fromIndex, toIndex)
+            if (moved) haptic("tick")
         }
     }
 

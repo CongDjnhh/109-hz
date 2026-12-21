@@ -253,4 +253,29 @@ final class OneZeroNineHzTests: XCTestCase {
         let values = try tmpFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)
     }
+
+    @MainActor
+    func testMoveTrackInPlaylistReordersPersistedTracks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("109hz_reorder_\(UUID().uuidString)", isDirectory: true)
+        let audioDir = root.appendingPathComponent("audio", isDirectory: true)
+        let thumbDir = root.appendingPathComponent("thumbs", isDirectory: true)
+        try fm.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: thumbDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        var seed = LibraryStoreData()
+        seed.playlists = [PlaylistItem(id: "p1", title: "P1", uploader: "U", sourceUrl: "", thumbnailUrl: nil, createdAt: 1)]
+        seed.tracks = [
+            TrackItem(id: "t1", playlistId: "p1", videoId: "v1", title: "S1", artist: "A"),
+            TrackItem(id: "t2", playlistId: "p1", videoId: "v2", title: "S2", artist: "B"),
+            TrackItem(id: "t3", playlistId: "p1", videoId: "v3", title: "S3", artist: "C")
+        ]
+        let libraryFile = root.appendingPathComponent("library.json")
+        try JSONEncoder().encode(seed).write(to: libraryFile)
+
+        let manager = LibraryManager(libraryFileURL: libraryFile, audioDirURL: audioDir, thumbDirURL: thumbDir)
+        manager.moveTrackInPlaylist("p1", fromIndex: 2, toIndex: 0)
+        XCTAssertEqual(manager.store.tracks.map(\.id), ["t3", "t1", "t2"])
+    }
 }

@@ -375,7 +375,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.3.3";
+    const ver = s.ota ? s.ota.activeVersion : "3.4.0";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -629,7 +629,344 @@
     }
   }
 
+  const RECENT_SEARCH_KEY = "109hz_recent_searches";
+  const DEFAULT_SEARCH_CHIPS = [
+    "Lofi chill học bài",
+    "Nhạc trẻ mới nhất",
+    "Rap Việt",
+    "Acoustic Việt Nam",
+    "Ballad buồn",
+    "City Pop"
+  ];
+  let suggestDebounceTimer = null;
+  let lastDragEndedAt = 0;
+
+  function loadRecentSearches() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || "[]");
+      return Array.isArray(raw) ? raw.filter(function (x) { return typeof x === "string" && x.trim(); }).slice(0, 8) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveRecentSearch(q) {
+    const clean = String(q || "").trim();
+    if (!clean) return;
+    const prev = loadRecentSearches().filter(function (x) { return x.toLowerCase() !== clean.toLowerCase(); });
+    prev.unshift(clean);
+    try {
+      localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(prev.slice(0, 8)));
+    } catch (e) {}
+  }
+
+  function clearRecentSearches() {
+    try { localStorage.removeItem(RECENT_SEARCH_KEY); } catch (e) {}
+  }
+
+  function triggerSuggestionSearch(query) {
+    const inp = document.getElementById("online-search-input");
+    if (inp) inp.value = query;
+    saveRecentSearch(query);
+    renderSearchSuggestions(uiState.native || {});
+    triggerHaptic("tick");
+    if (bridge()) bridge().searchOnline(query);
+  }
+
+  function renderSearchSuggestions(s) {
+    const panel = document.getElementById("search-suggestions-panel");
+    const inp = document.getElementById("online-search-input");
+    if (!panel) return;
+    panel.innerHTML = "";
+
+    const rawQuery = inp ? inp.value.trim() : "";
+    const results = (s && s.searchResults) ? s.searchResults : [];
+
+    // Hide expanded suggestions when results are already displayed for the current search
+    if (rawQuery && results.length > 0 && !s.isSearching && document.activeElement !== inp) {
+      return;
+    }
+
+    if (rawQuery) {
+      const live = (s && Array.isArray(s.searchSuggestions)) ? s.searchSuggestions : [];
+      if (!live.length) return;
+      const head = document.createElement("div");
+      head.className = "suggestion-section-head";
+      head.textContent = "Đề xuất tìm kiếm từ YouTube";
+      panel.appendChild(head);
+
+      live.forEach(function (term) {
+        const row = document.createElement("div");
+        row.className = "suggestion-row";
+
+        const qBtn = document.createElement("button");
+        qBtn.type = "button";
+        qBtn.className = "suggestion-query-btn";
+        qBtn.innerHTML = '<span class="suggestion-icon" aria-hidden="true">⌕</span><span></span>';
+        qBtn.querySelectorAll("span")[1].textContent = term;
+        qBtn.addEventListener("click", function () {
+          if (inp) inp.blur();
+          triggerSuggestionSearch(term);
+        });
+
+        const fillBtn = document.createElement("button");
+        fillBtn.type = "button";
+        fillBtn.className = "suggestion-fill-btn";
+        fillBtn.setAttribute("aria-label", "Điền từ khóa " + term);
+        fillBtn.textContent = "↖";
+        fillBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (inp) {
+            inp.value = term;
+            inp.focus();
+            if (bridge() && typeof bridge().fetchSearchSuggestions === "function") {
+              bridge().fetchSearchSuggestions(term);
+            }
+          }
+        });
+
+        row.appendChild(qBtn);
+        row.appendChild(fillBtn);
+        panel.appendChild(row);
+      });
+      return;
+    }
+
+    const recent = loadRecentSearches();
+    if (recent.length) {
+      const head = document.createElement("div");
+      head.className = "suggestion-section-head";
+      const title = document.createElement("span");
+      title.textContent = "Tìm kiếm gần đây";
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "suggestion-clear-btn";
+      clearBtn.textContent = "Xóa lịch sử";
+      clearBtn.addEventListener("click", function () {
+        clearRecentSearches();
+        renderSearchSuggestions(uiState.native || {});
+      });
+      head.appendChild(title);
+      head.appendChild(clearBtn);
+      panel.appendChild(head);
+
+      recent.forEach(function (term) {
+        const row = document.createElement("div");
+        row.className = "suggestion-row";
+
+        const qBtn = document.createElement("button");
+        qBtn.type = "button";
+        qBtn.className = "suggestion-query-btn";
+        qBtn.innerHTML = '<span class="suggestion-icon" aria-hidden="true">↺</span><span></span>';
+        qBtn.querySelectorAll("span")[1].textContent = term;
+        qBtn.addEventListener("click", function () {
+          triggerSuggestionSearch(term);
+        });
+
+        const fillBtn = document.createElement("button");
+        fillBtn.type = "button";
+        fillBtn.className = "suggestion-fill-btn";
+        fillBtn.setAttribute("aria-label", "Điền lại " + term);
+        fillBtn.textContent = "↖";
+        fillBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (inp) {
+            inp.value = term;
+            inp.focus();
+            if (bridge() && typeof bridge().fetchSearchSuggestions === "function") {
+              bridge().fetchSearchSuggestions(term);
+            }
+          }
+        });
+
+        row.appendChild(qBtn);
+        row.appendChild(fillBtn);
+        panel.appendChild(row);
+      });
+    }
+
+    const libArtists = [];
+    const seenArtist = new Set();
+    if (s && s.stats && Array.isArray(s.stats.topArtists)) {
+      s.stats.topArtists.forEach(function (a) {
+        const name = String((a && a.artist) || "").trim();
+        if (name && name.toLowerCase() !== "youtube" && !seenArtist.has(name.toLowerCase())) {
+          seenArtist.add(name.toLowerCase());
+          libArtists.push(name);
+        }
+      });
+    }
+    const chipTerms = libArtists.slice(0, 4).concat(DEFAULT_SEARCH_CHIPS).slice(0, 8);
+    if (chipTerms.length) {
+      const head = document.createElement("div");
+      head.className = "suggestion-section-head";
+      head.textContent = "Gợi ý khám phá nhanh";
+      panel.appendChild(head);
+
+      const chipWrap = document.createElement("div");
+      chipWrap.className = "suggestion-chips";
+      chipTerms.forEach(function (term) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "suggestion-chip";
+        chip.textContent = term;
+        chip.addEventListener("click", function () {
+          triggerSuggestionSearch(term);
+        });
+        chipWrap.appendChild(chip);
+      });
+      panel.appendChild(chipWrap);
+    }
+  }
+
+  function attachLongPressDragSort(container, opts) {
+    if (!container || container._dragSortAttached) return;
+    container._dragSortAttached = true;
+
+    const itemSelector = opts.itemSelector;
+    const getIndex = opts.getIndex;
+    const isEnabled = opts.isEnabled || function () { return true; };
+    const onReorder = opts.onReorder;
+    const LONG_PRESS_MS = 260;
+    const CANCEL_MOVE_PX = 8;
+
+    let timer = null;
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let dragging = false;
+    let draggedEl = null;
+    let fromIdx = -1;
+    let targetIdx = -1;
+    let dropAfter = false;
+
+    function clearDropClasses() {
+      container.querySelectorAll(".is-drop-before, .is-drop-after").forEach(function (el) {
+        el.classList.remove("is-drop-before", "is-drop-after");
+      });
+    }
+
+    function cleanup() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      clearDropClasses();
+      if (draggedEl) {
+        draggedEl.classList.remove("is-dragging");
+        draggedEl.style.transform = "";
+      }
+      container.classList.remove("drag-active-list");
+      dragging = false;
+      draggedEl = null;
+      activePointerId = null;
+      fromIdx = -1;
+      targetIdx = -1;
+      dropAfter = false;
+    }
+
+    function updateDropTarget(clientY) {
+      clearDropClasses();
+      const rows = Array.from(container.querySelectorAll(itemSelector));
+      if (!rows.length || !draggedEl) return;
+
+      let chosen = null;
+      let after = false;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const rect = r.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (clientY < mid) {
+          chosen = r;
+          after = false;
+          break;
+        }
+        chosen = r;
+        after = true;
+      }
+      if (!chosen) return;
+
+      const idx = getIndex(chosen);
+      if (idx < 0) return;
+
+      let computed = idx;
+      if (fromIdx < idx && !after) computed = idx - 1;
+      else if (fromIdx > idx && after) computed = idx + 1;
+
+      targetIdx = computed;
+      dropAfter = after;
+      if (chosen !== draggedEl) {
+        chosen.classList.add(after ? "is-drop-after" : "is-drop-before");
+      }
+    }
+
+    container.addEventListener("pointerdown", function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (!isEnabled()) return;
+      if (e.target.closest(".tr-fav-btn, .tr-more-btn, .queue-icon-btn, input, textarea, select")) return;
+      const row = e.target.closest(itemSelector);
+      if (!row || !container.contains(row)) return;
+      const idx = getIndex(row);
+      if (idx < 0) return;
+
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      fromIdx = idx;
+      targetIdx = idx;
+      draggedEl = row;
+
+      timer = setTimeout(function () {
+        if (!draggedEl || activePointerId === null) return;
+        dragging = true;
+        draggedEl.classList.add("is-dragging");
+        container.classList.add("drag-active-list");
+        triggerHaptic("confirm");
+        try { draggedEl.setPointerCapture(activePointerId); } catch (err) {}
+      }, LONG_PRESS_MS);
+    });
+
+    container.addEventListener("pointermove", function (e) {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragging) {
+        if (Math.abs(dx) > CANCEL_MOVE_PX || Math.abs(dy) > CANCEL_MOVE_PX) {
+          cleanup();
+        }
+        return;
+      }
+      e.preventDefault();
+      if (draggedEl) {
+        draggedEl.style.transform = "translateY(" + dy + "px) scale(1.02)";
+      }
+      updateDropTarget(e.clientY);
+    });
+
+    function finishPointer(e) {
+      if (activePointerId === null || (e && e.pointerId !== activePointerId)) return;
+      const wasDragging = dragging;
+      const finalFrom = fromIdx;
+      const finalTo = targetIdx;
+      cleanup();
+      if (wasDragging) {
+        lastDragEndedAt = Date.now();
+        if (finalFrom >= 0 && finalTo >= 0 && finalFrom !== finalTo) {
+          triggerHaptic("confirm");
+          onReorder(finalFrom, finalTo);
+        }
+      }
+    }
+
+    container.addEventListener("pointerup", finishPointer);
+    container.addEventListener("pointercancel", function () { cleanup(); });
+    container.addEventListener("contextmenu", function (e) {
+      if (dragging) e.preventDefault();
+    });
+  }
+
   function renderOnlineSearch(s) {
+    renderSearchSuggestions(s);
     const listEl = document.getElementById("online-search-results");
     const btn = document.getElementById("btn-online-search");
     if (!listEl) return;
@@ -1053,6 +1390,7 @@
       row.appendChild(more);
 
       row.addEventListener("click", function () {
+        if (Date.now() - lastDragEndedAt < 350) return;
         triggerHaptic("tick");
         const curTr = row._trackData;
         if (!bridge() || !curTr) return;
@@ -1140,12 +1478,49 @@
     topSpacer.style.height = (startIdx * ROW_H) + "px";
     bottomSpacer.style.height = ((total - endIdx) * ROW_H) + "px";
 
+    const dragHintEl = document.getElementById("playlist-drag-hint");
+    const canReorderPlaylist =
+      Boolean(s.activePlaylistId) &&
+      uiState.libraryFilter === "all" &&
+      !uiState.searchQuery &&
+      total > 1;
+    if (dragHintEl) {
+      dragHintEl.hidden = !canReorderPlaylist;
+    }
+
+    attachLongPressDragSort(listEl, {
+      itemSelector: ".track-row",
+      getIndex: function (row) {
+        const val = Number(row.dataset.trackIndex);
+        return Number.isInteger(val) ? val : -1;
+      },
+      isEnabled: function () {
+        const cur = uiState.native;
+        return Boolean(
+          cur &&
+          cur.activePlaylistId &&
+          uiState.libraryFilter === "all" &&
+          !uiState.searchQuery &&
+          virtualTracksRef.length > 1
+        );
+      },
+      onReorder: function (fromIdx, toIdx) {
+        const cur = uiState.native;
+        if (!cur || !cur.activePlaylistId) return;
+        if (bridge() && typeof bridge().moveTrackInPlaylist === "function") {
+          bridge().moveTrackInPlaylist(cur.activePlaylistId, fromIdx, toIdx);
+        }
+      }
+    });
+
     const desiredNodes = [topSpacer];
     const activeTrackId = s.player ? s.player.trackId : null;
     for (let i = startIdx; i < endIdx; i++) {
       const tr = filtered[i];
       const reused = existingMap.get(tr.id);
-      desiredNodes.push(createOrUpdateTrackRow(reused, tr, activeTrackId === tr.id));
+      const rowNode = createOrUpdateTrackRow(reused, tr, activeTrackId === tr.id);
+      rowNode.dataset.trackIndex = String(i);
+      desiredNodes.push(rowNode);
     }
     desiredNodes.push(bottomSpacer);
 
@@ -1729,11 +2104,22 @@
       return;
     }
 
+    const hint = document.createElement("p");
+    hint.className = "drag-hint";
+    hint.textContent = "Ấn giữ bài hát để kéo thả đổi thứ tự trong hàng đợi";
+    body.appendChild(hint);
+
     const listWrap = document.createElement("div");
     listWrap.className = "queue-list";
     queue.forEach(function (item) {
       const row = document.createElement("div");
       row.className = "queue-row" + (item.isCurrent ? " is-current" : "");
+      row.dataset.queueIndex = String(item.index);
+
+      const handle = document.createElement("span");
+      handle.className = "drag-handle";
+      handle.setAttribute("aria-hidden", "true");
+      handle.textContent = "⠿";
 
       const meta = document.createElement("button");
       meta.type = "button";
@@ -1742,6 +2128,7 @@
       meta.querySelector("strong").textContent = (item.isCurrent ? "▶ " : "") + item.title;
       meta.querySelector("span").textContent = item.artist + (item.isOffline ? " · Offline" : "");
       meta.addEventListener("click", function () {
+        if (Date.now() - lastDragEndedAt < 350) return;
         if (bridge()) bridge().jumpToQueueIndex(item.index);
       });
 
@@ -1784,10 +2171,28 @@
       actions.appendChild(upBtn);
       actions.appendChild(downBtn);
       actions.appendChild(rmBtn);
+      row.appendChild(handle);
       row.appendChild(meta);
       row.appendChild(actions);
       listWrap.appendChild(row);
     });
+
+    attachLongPressDragSort(listWrap, {
+      itemSelector: ".queue-row",
+      getIndex: function (row) {
+        const val = Number(row.dataset.queueIndex);
+        return Number.isInteger(val) ? val : -1;
+      },
+      isEnabled: function () {
+        return queue.length > 1;
+      },
+      onReorder: function (fromIdx, toIdx) {
+        if (bridge() && typeof bridge().moveQueueItem === "function") {
+          bridge().moveQueueItem(fromIdx, toIdx);
+        }
+      }
+    });
+
     body.appendChild(listWrap);
 
     if (queue.length > 1) {
@@ -1939,13 +2344,35 @@
     if (!onlineInp) return;
     const q = onlineInp.value.trim();
     if (!q) { showToast("Nhập tên bài hát hoặc ca sĩ để tìm."); return; }
+    saveRecentSearch(q);
+    onlineInp.blur();
     triggerHaptic("tick");
     if (bridge()) bridge().searchOnline(q);
+    renderSearchSuggestions(uiState.native || {});
   }
   if (onlineBtn) onlineBtn.addEventListener("click", runOnlineSearch);
   if (onlineInp) {
     onlineInp.addEventListener("keydown", function (e) {
       if (e.key === "Enter") { e.preventDefault(); runOnlineSearch(); }
+    });
+    onlineInp.addEventListener("focus", function () {
+      renderSearchSuggestions(uiState.native || {});
+    });
+    onlineInp.addEventListener("input", function () {
+      const val = onlineInp.value.trim();
+      if (suggestDebounceTimer) clearTimeout(suggestDebounceTimer);
+      renderSearchSuggestions(uiState.native || {});
+      if (!val) {
+        if (bridge() && typeof bridge().clearSearchResults === "function") {
+          bridge().clearSearchResults();
+        }
+        return;
+      }
+      suggestDebounceTimer = setTimeout(function () {
+        if (bridge() && typeof bridge().fetchSearchSuggestions === "function") {
+          bridge().fetchSearchSuggestions(val);
+        }
+      }, 200);
     });
   }
 
