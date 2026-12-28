@@ -36,6 +36,8 @@ import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.OkHttpDownloader
 import com.ytaudio.offline.ui.MainActivity
 import java.io.File
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +48,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+object CrossfadeCurve {
+    fun equalPowerGains(progress: Float): Pair<Float, Float> {
+        val t = if (progress.isNaN()) 0f else progress.coerceIn(0f, 1f)
+        val angle = t.toDouble() * (Math.PI / 2.0)
+        val fadeOut = cos(angle).toFloat().coerceIn(0f, 1f)
+        val fadeIn = sin(angle).toFloat().coerceIn(0f, 1f)
+        return fadeOut to fadeIn
+    }
+}
 
 data class PlaybackSnapshot(
     val trackId: String? = null,
@@ -72,12 +84,22 @@ class PlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
+    private var crossfadePlayer: ExoPlayer? = null
+    private var crossfadeTargetIndex: Int = C.INDEX_UNSET
+    private var crossfadeTargetMediaId: String? = null
+    private var crossfadeSourceMediaId: String? = null
+    private var lastHandedOffMediaId: String? = null
+    private var isCrossfadeHandingOff: Boolean = false
+    private var isActivelyCrossfading: Boolean = false
+    private var playbackAudioAttributes: AudioAttributes? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndOfTrack: Boolean = false
     private var tickerJob: Job? = null
     private var crossfadeSec: Int = 0
     val isTickerActive: Boolean
         get() = tickerJob?.isActive == true
+    internal val hasActiveCrossfadePlayer: Boolean
+        get() = crossfadePlayer != null
     private var baseHeadroomVolume: Float = 1.0f
 
     private val prefs by lazy {
@@ -92,27 +114,11 @@ class PlaybackService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        playbackAudioAttributes = audioAttributes
 
         // 32-bit float PCM pipeline avoids 16-bit quantization/clipping distortion
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .build()
-            }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(OkHttpDownloader.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-        val mediaSourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
+        val renderersFactory = createAudioRenderersFactory()
+        val mediaSourceFactory = createMediaSourceFactory()
 
         val exo = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -134,7 +140,7 @@ class PlaybackService : MediaSessionService() {
         effects.onRecommendedVolumeScaleChanged = { scale ->
             baseHeadroomVolume = scale
             serviceScope.launch {
-                if (sleepTimerJob == null) {
+                if (sleepTimerJob == null && !isActivelyCrossfading) {
                     player?.volume = baseHeadroomVolume
                 }
             }
@@ -158,15 +164,61 @@ class PlaybackService : MediaSessionService() {
                 if (isPlaying) {
                     startPlaybackTicker(exo)
                 } else {
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
                     stopPlaybackTicker()
                     saveLastPosition()
                 }
                 emitSnapshot()
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (isCrossfadeHandingOff) return
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
+                    reason == Player.DISCONTINUITY_REASON_SKIP ||
+                    reason == Player.DISCONTINUITY_REASON_REMOVE
+                ) {
+                    lastHandedOffMediaId = null
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (_snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
+                }
+                if (!isCrossfadeHandingOff) {
+                    val secondary = crossfadePlayer
+                    if (secondary != null) {
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                            mediaItem?.mediaId != null &&
+                            mediaItem.mediaId == crossfadeTargetMediaId
+                        ) {
+                            val handoffPos = secondary.currentPosition.coerceAtLeast(0L)
+                            lastHandedOffMediaId = mediaItem.mediaId
+                            releaseCrossfadePlayerOnly()
+                            if (handoffPos > 0L) {
+                                isCrossfadeHandingOff = true
+                                try {
+                                    exo.seekTo(handoffPos)
+                                } finally {
+                                    isCrossfadeHandingOff = false
+                                }
+                            }
+                            if (sleepTimerJob == null) {
+                                exo.volume = baseHeadroomVolume
+                            }
+                        } else {
+                            lastHandedOffMediaId = null
+                            cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                        }
+                    } else if (mediaItem?.mediaId != lastHandedOffMediaId) {
+                        lastHandedOffMediaId = null
+                    }
                 }
                 mediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let { id ->
                     serviceScope.launch(Dispatchers.IO) {
@@ -178,6 +230,9 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) {
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                }
                 if (sleepEndOfTrack && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     sleepEndOfTrack = false
                     exo.pauseAtEndOfMediaItems = false
@@ -190,6 +245,9 @@ class PlaybackService : MediaSessionService() {
                 if (playbackState == Player.STATE_READY && _snapshot.value.lastError != null) {
                     _snapshot.value = _snapshot.value.copy(lastError = null)
                 }
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                }
                 if (sleepEndOfTrack && playbackState == Player.STATE_ENDED) {
                     sleepEndOfTrack = false
                     exo.pauseAtEndOfMediaItems = false
@@ -199,6 +257,8 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                lastHandedOffMediaId = null
+                cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
                 val detail = error.cause?.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: error.localizedMessage
                     ?: error.errorCodeName
@@ -210,10 +270,14 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
                 emitSnapshot()
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
+                if (repeatMode == Player.REPEAT_MODE_ONE) {
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                }
                 emitSnapshot()
             }
         })
@@ -323,18 +387,51 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    private fun createAudioRenderersFactory(): DefaultRenderersFactory {
+        return object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createMediaSourceFactory(): DefaultMediaSourceFactory {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        return DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory))
+    }
+
     private fun startPlaybackTicker(exo: ExoPlayer) {
         if (tickerJob?.isActive == true) return
         tickerJob = serviceScope.launch {
-            var ticks = 0
+            var elapsedSinceSnapshotMs = 0L
+            var elapsedSinceSaveMs = 0L
             while (exo.isPlaying) {
-                applyCrossfadeEnvelope(exo)
-                emitSnapshot()
-                ticks++
-                if (ticks % 12 == 0) {
-                    saveLastPosition()
+                val crossfadingNow = applyCrossfadeEnvelope(exo)
+                val stepMs = if (crossfadingNow) CROSSFADE_STEP_MS else SNAPSHOT_INTERVAL_MS
+                if (elapsedSinceSnapshotMs == 0L || elapsedSinceSnapshotMs >= SNAPSHOT_INTERVAL_MS) {
+                    emitSnapshot()
+                    elapsedSinceSnapshotMs = 0L
                 }
-                delay(250L)
+                if (elapsedSinceSaveMs >= POSITION_SAVE_INTERVAL_MS) {
+                    saveLastPosition()
+                    elapsedSinceSaveMs = 0L
+                }
+                delay(stepMs)
+                elapsedSinceSnapshotMs += stepMs
+                elapsedSinceSaveMs += stepMs
             }
         }
     }
@@ -367,6 +464,7 @@ class PlaybackService : MediaSessionService() {
         val clamped = speed.coerceIn(0.75f, 2.0f)
         prefs.edit().putFloat("playback_speed", clamped).apply()
         player?.setPlaybackSpeed(clamped)
+        crossfadePlayer?.setPlaybackSpeed(clamped)
         emitSnapshot()
     }
 
@@ -385,32 +483,189 @@ class PlaybackService : MediaSessionService() {
     fun setCrossfadeSeconds(seconds: Int) {
         crossfadeSec = seconds.coerceIn(0, 12)
         prefs.edit().putInt("crossfade_sec", crossfadeSec).apply()
-        if (crossfadeSec == 0 && sleepTimerJob == null) {
-            player?.volume = baseHeadroomVolume
+        if (crossfadeSec == 0) {
+            cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
         }
         emitSnapshot()
     }
 
-    private fun applyCrossfadeEnvelope(exo: ExoPlayer) {
-        if (sleepTimerJob != null) return
+    private fun isLocalFileMediaItem(item: MediaItem?): Boolean {
+        val uri = item?.localConfiguration?.uri ?: return false
+        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val path = uri.path ?: return false
+        val f = File(path)
+        return f.isFile && f.length() >= 1024L
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun startCrossfadeSecondaryPlayer(
+        primary: ExoPlayer,
+        nextIndex: Int,
+        nextItem: MediaItem
+    ): ExoPlayer? {
+        releaseCrossfadePlayerOnly()
+        val attrs = playbackAudioAttributes ?: AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        return runCatching {
+            // handleAudioFocus = false so the secondary overlap player never steals focus from primary
+            val secondary = ExoPlayer.Builder(this, createAudioRenderersFactory())
+                .setMediaSourceFactory(createMediaSourceFactory())
+                .setAudioAttributes(attrs, false)
+                .build()
+            secondary.volume = 0f
+            secondary.setPlaybackSpeed(primary.playbackParameters.speed)
+            secondary.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    releaseCrossfadePlayerOnly()
+                }
+            })
+            secondary.setMediaItem(nextItem)
+            secondary.prepare()
+            secondary.play()
+
+            crossfadePlayer = secondary
+            crossfadeTargetIndex = nextIndex
+            crossfadeTargetMediaId = nextItem.mediaId
+            crossfadeSourceMediaId = primary.currentMediaItem?.mediaId
+            secondary
+        }.onFailure {
+            releaseCrossfadePlayerOnly()
+        }.getOrNull()
+    }
+
+    private fun handoffCrossfadeToPrimary(primary: ExoPlayer) {
+        val secondary = crossfadePlayer ?: return
+        val targetIndex = crossfadeTargetIndex
+        val targetMediaId = crossfadeTargetMediaId
+        if (targetIndex == C.INDEX_UNSET || targetIndex !in 0 until primary.mediaItemCount) {
+            cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+            return
+        }
+        val handoffPos = secondary.currentPosition.coerceAtLeast(0L)
+        isCrossfadeHandingOff = true
+        try {
+            releaseCrossfadePlayerOnly()
+            lastHandedOffMediaId = targetMediaId
+            primary.seekTo(targetIndex, handoffPos)
+            if (sleepTimerJob == null) {
+                primary.volume = baseHeadroomVolume
+            }
+            if (!primary.playWhenReady) {
+                primary.play()
+            }
+        } finally {
+            isCrossfadeHandingOff = false
+        }
+    }
+
+    private fun releaseCrossfadePlayerOnly() {
+        val secondary = crossfadePlayer
+        crossfadePlayer = null
+        crossfadeTargetIndex = C.INDEX_UNSET
+        crossfadeTargetMediaId = null
+        crossfadeSourceMediaId = null
+        isActivelyCrossfading = false
+        if (secondary != null) {
+            runCatching {
+                secondary.volume = 0f
+                secondary.stop()
+                secondary.release()
+            }
+        }
+    }
+
+    private fun cancelCrossfade(restorePrimaryVolume: Boolean) {
+        releaseCrossfadePlayerOnly()
+        if (restorePrimaryVolume) {
+            player?.let { exo ->
+                if (exo.volume != baseHeadroomVolume) {
+                    exo.volume = baseHeadroomVolume
+                }
+            }
+        }
+    }
+
+    private fun applyCrossfadeEnvelope(exo: ExoPlayer): Boolean {
+        if (sleepTimerJob != null) {
+            if (crossfadePlayer != null) releaseCrossfadePlayerOnly()
+            return false
+        }
         val fadeMs = crossfadeSec * 1000L
         if (fadeMs <= 0L || !exo.isPlaying) {
-            if (exo.volume != baseHeadroomVolume) exo.volume = baseHeadroomVolume
-            return
+            cancelCrossfade(restorePrimaryVolume = true)
+            return false
         }
         val dur = exo.duration
         val pos = exo.currentPosition
-        if (dur <= fadeMs * 2L || pos < 0L) {
-            exo.volume = baseHeadroomVolume
-            return
+        if (dur == C.TIME_UNSET || dur <= fadeMs * 2L || pos < 0L) {
+            cancelCrossfade(restorePrimaryVolume = true)
+            return false
         }
+
         val remaining = dur - pos
-        val gain = when {
-            pos < fadeMs -> (pos.toFloat() / fadeMs.toFloat()).coerceIn(0.08f, 1.0f)
-            remaining < fadeMs -> (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0.08f, 1.0f)
-            else -> 1.0f
+        val currentMediaId = exo.currentMediaItem?.mediaId
+
+        if (remaining <= fadeMs) {
+            val progress = ((fadeMs - remaining).toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+            val (fadeOut, fadeIn) = CrossfadeCurve.equalPowerGains(progress)
+            val canDualOverlap = !sleepEndOfTrack &&
+                exo.repeatMode != Player.REPEAT_MODE_ONE &&
+                exo.hasNextMediaItem()
+            val nextIndex = if (canDualOverlap) exo.nextMediaItemIndex else C.INDEX_UNSET
+            val nextItem = if (nextIndex != C.INDEX_UNSET && nextIndex in 0 until exo.mediaItemCount) {
+                exo.getMediaItemAt(nextIndex)
+            } else {
+                null
+            }
+
+            if (canDualOverlap && nextItem != null && isLocalFileMediaItem(nextItem)) {
+                if (remaining <= CROSSFADE_HANDOFF_MS && crossfadePlayer != null && crossfadeTargetIndex == nextIndex) {
+                    handoffCrossfadeToPrimary(exo)
+                    return false
+                }
+                isActivelyCrossfading = true
+                val needsNewSecondary = crossfadePlayer == null ||
+                    crossfadeTargetIndex != nextIndex ||
+                    crossfadeTargetMediaId != nextItem.mediaId ||
+                    crossfadeSourceMediaId != currentMediaId
+                val secondary = if (needsNewSecondary) {
+                    startCrossfadeSecondaryPlayer(exo, nextIndex, nextItem)
+                } else {
+                    crossfadePlayer
+                }
+                if (secondary != null) {
+                    exo.volume = baseHeadroomVolume * fadeOut
+                    secondary.volume = baseHeadroomVolume * fadeIn
+                    return true
+                }
+            }
+
+            // Fallback: clean cosine fade-out for non-local tracks, single-item queues, or REPEAT_MODE_ONE
+            if (crossfadePlayer != null) releaseCrossfadePlayerOnly()
+            isActivelyCrossfading = true
+            exo.volume = baseHeadroomVolume * fadeOut.coerceAtLeast(0.05f)
+            return true
         }
-        exo.volume = baseHeadroomVolume * gain
+
+        if (crossfadePlayer != null) {
+            releaseCrossfadePlayerOnly()
+        }
+
+        if (pos < fadeMs && currentMediaId != lastHandedOffMediaId) {
+            isActivelyCrossfading = true
+            val progress = (pos.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+            val (_, fadeIn) = CrossfadeCurve.equalPowerGains(progress)
+            exo.volume = baseHeadroomVolume * fadeIn.coerceAtLeast(0.05f)
+            return true
+        }
+
+        isActivelyCrossfading = false
+        if (exo.volume != baseHeadroomVolume) {
+            exo.volume = baseHeadroomVolume
+        }
+        return remaining <= fadeMs + SNAPSHOT_INTERVAL_MS
     }
 
     @OptIn(UnstableApi::class)
@@ -423,6 +678,7 @@ class PlaybackService : MediaSessionService() {
 
         when (mode) {
             "END_OF_TRACK" -> {
+                cancelCrossfade(restorePrimaryVolume = true)
                 sleepEndOfTrack = true
                 player?.pauseAtEndOfMediaItems = true
                 _snapshot.value = _snapshot.value.copy(sleepMode = "END_OF_TRACK", sleepRemainingSec = 0L)
@@ -501,6 +757,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         saveLastPosition()
+        cancelCrossfade(restorePrimaryVolume = false)
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
         serviceScope.cancel()
@@ -531,6 +788,11 @@ class PlaybackService : MediaSessionService() {
         const val ARG_SPEED = "speed"
         const val ARG_SLEEP_MODE = "sleep_mode"
         const val ARG_CROSSFADE_SEC = "crossfade_sec"
+
+        private const val CROSSFADE_STEP_MS = 50L
+        private const val SNAPSHOT_INTERVAL_MS = 250L
+        private const val POSITION_SAVE_INTERVAL_MS = 3_000L
+        private const val CROSSFADE_HANDOFF_MS = 120L
 
         private val _snapshot = MutableStateFlow(PlaybackSnapshot())
         val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()

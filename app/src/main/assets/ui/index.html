@@ -13,12 +13,19 @@
     <header class="app-header">
       <button type="button" class="header-logo-btn" id="btn-logo-menu" aria-label="Mở Menu 109 Hz Studio và Cài đặt">
         <div class="logo-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-            <rect x="3" y="9" width="2.5" height="6" rx="1.25"/>
-            <rect x="7.5" y="5" width="2.5" height="14" rx="1.25"/>
-            <rect x="12" y="2.5" width="2.5" height="19" rx="1.25"/>
-            <rect x="16.5" y="6.5" width="2.5" height="11" rx="1.25"/>
-            <rect x="21" y="9.5" width="2.5" height="5" rx="1.25"/>
+          <svg viewBox="0 0 48 48" width="24" height="24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="hzPrismGold" x1="12" y1="8" x2="36" y2="40" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FAE8C8"/>
+                <stop offset="52%" stop-color="#DFB785"/>
+                <stop offset="100%" stop-color="#A8793A"/>
+              </linearGradient>
+            </defs>
+            <circle cx="24" cy="24" r="20" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.2"/>
+            <path d="M9.5 29.5A16 16 0 0 1 35 12.2" stroke="url(#hzPrismGold)" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M24 8.5L36.5 34.5L24 29.2L11.5 34.5L24 8.5Z" fill="url(#hzPrismGold)" fill-opacity="0.18" stroke="url(#hzPrismGold)" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M24 8.5V29.2" stroke="#FAE8C8" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="24" cy="22.5" r="2.6" fill="#E86A58" stroke="#FAE8C8" stroke-width="1"/>
           </svg>
         </div>
         <div class="header-title-wrap">
@@ -42,7 +49,7 @@
             <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
           </svg>
         </button>
-        <span class="pill-badge" id="ui-version-badge">3.4.0</span>
+        <span class="pill-badge" id="ui-version-badge">3.5.0</span>
       </div>
     </header>
 
@@ -151,7 +158,7 @@
           </div>
           <div class="filter-rail" id="library-filters" role="tablist" aria-label="Bộ lọc thư viện">
             <button type="button" class="filter-chip is-active" data-filter="all">Tất cả</button>
-            <button type="button" class="filter-chip" data-filter="offline">Đã lưu Offline</button>
+            <button type="button" class="filter-chip" data-filter="offline" id="filter-chip-offline">Các nhạc đã tải <span class="filter-count-badge" id="offline-filter-count">0</span></button>
             <button type="button" class="filter-chip" data-filter="favorites">Yêu thích</button>
             <button type="button" class="filter-chip" data-filter="history">Nghe gần đây</button>
           </div>
@@ -160,6 +167,7 @@
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M7 5v14l11-7z"/></svg>
               <span>Phát tất cả</span>
             </button>
+            <button type="button" class="btn-surface multi-select-toggle" id="btn-multi-select" hidden>Chọn nhiều</button>
             <button type="button" class="icon-circle-btn" id="btn-rename-playlist" title="Đổi tên playlist" aria-label="Đổi tên playlist">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
@@ -169,6 +177,34 @@
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>
               </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Dedicated Downloaded Offline Library Summary Header -->
+        <div class="offline-library-header" id="offline-library-header" hidden>
+          <div class="offline-lib-top">
+            <div>
+              <p class="kicker">KHO NHẠC NGOẠI TUYẾN TOÀN THIẾT BỊ</p>
+              <h3 class="offline-lib-title">Các nhạc đã tải</h3>
+            </div>
+            <div class="offline-lib-stats">
+              <span class="pill-badge" id="offline-lib-count-pill">0 bài</span>
+              <span class="pill-badge" id="offline-lib-size-pill">0 MB</span>
+            </div>
+          </div>
+          <p class="offline-lib-note">Xóa bài khỏi playlist sẽ KHÔNG xóa file trong Các nhạc đã tải.</p>
+          <div class="offline-lib-actions">
+            <button type="button" class="btn-gold" id="btn-offline-play-all">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg>
+              <span>Phát tất cả</span>
+            </button>
+            <button type="button" class="btn-surface" id="btn-offline-shuffle">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/>
+              </svg>
+              <span>Trộn bài</span>
             </button>
           </div>
         </div>
@@ -367,16 +403,36 @@
           <textarea id="library-backup-json" class="text-input" rows="5" autocomplete="off" spellcheck="false" placeholder="Bản sao lưu JSON sẽ hiện ở đây; dán JSON để khôi phục."></textarea>
         </div>
 
-        <!-- Simplified 1-Tap OTA Update -->
-        <div class="studio-card">
+        <!-- Unified Auto-Update Card (UI OTA + Native APK) -->
+        <div class="studio-card" id="unified-update-card">
           <div class="card-row-head">
             <div>
-              <p class="kicker">CẬP NHẬT TỰ ĐỘNG KHÔNG CẦN CÀI LẠI APK</p>
-              <h2 class="card-heading">Phiên bản giao diện</h2>
+              <p class="kicker">CẬP NHẬT TỰ ĐỘNG · UI OTA &amp; ỨNG DỤNG APK</p>
+              <h2 class="card-heading">Cập nhật ứng dụng &amp; Giao diện</h2>
             </div>
-            <span class="pill-badge" id="settings-version-pill">3.4.0</span>
+            <span class="pill-badge" id="settings-version-pill">3.5.0</span>
           </div>
-          <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 3.4.0</p>
+
+          <div class="update-status-block">
+            <span class="update-block-label">Giao diện (UI OTA)</span>
+            <p class="ota-status-line" id="ota-status-text">Đang dùng giao diện gốc 3.5.0</p>
+          </div>
+
+          <div class="update-status-block" id="apk-update-status-block">
+            <span class="update-block-label">Phiên bản App (APK Native)</span>
+            <p class="ota-status-line" id="apk-status-text">Đang dùng phiên bản APK mới nhất</p>
+
+            <div class="apk-update-available" id="apk-update-available" hidden>
+              <p class="apk-release-notes" id="apk-release-notes"></p>
+              <button type="button" class="btn-gold btn-full" id="btn-apk-download">Cập nhật phiên bản App mới</button>
+              <div class="apk-progress-wrap" id="apk-progress-wrap" hidden>
+                <div class="progress-track">
+                  <div class="progress-fill" id="apk-progress-fill" style="width:0%"></div>
+                </div>
+                <span class="apk-progress-label" id="apk-progress-label">0%</span>
+              </div>
+            </div>
+          </div>
 
           <div class="ota-btn-row">
             <button type="button" class="btn-gold" id="btn-ota-check">Kiểm tra cập nhật</button>
@@ -401,6 +457,22 @@
         </div>
       </section>
     </main>
+
+    <!-- Sticky Bulk Action Bar (Multi-Select Mode) -->
+    <div class="bulk-action-bar" id="bulk-action-bar" hidden role="region" aria-label="Thao tác chọn nhiều bài hát">
+      <div class="bulk-bar-head">
+        <strong id="bulk-selected-count">Đã chọn 0 bài</strong>
+        <div class="bulk-bar-head-actions">
+          <button type="button" class="pill-btn" id="btn-bulk-select-all">Chọn tất cả</button>
+          <button type="button" class="pill-btn" id="btn-bulk-cancel">Hủy</button>
+        </div>
+      </div>
+      <div class="bulk-bar-actions" id="bulk-bar-actions">
+        <button type="button" class="bulk-btn is-danger" id="btn-bulk-remove-playlist" hidden>Xóa khỏi playlist (0)</button>
+        <button type="button" class="bulk-btn is-warn" id="btn-bulk-remove-cache" hidden>Xóa file offline (0)</button>
+        <button type="button" class="bulk-btn is-danger" id="btn-bulk-delete-downloaded" hidden>Xóa nhạc đã tải (0)</button>
+      </div>
+    </div>
 
     <!-- Floating Mini-Player -->
     <div class="mini-player" id="mini-player" hidden>

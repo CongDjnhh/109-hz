@@ -212,6 +212,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        otaVerifyHandler.removeCallbacks(otaVerifyTimeoutRunnable)
         bridge?.release()
         webView.destroy()
         super.onDestroy()

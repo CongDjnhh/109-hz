@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">109 Hz</string>
+    <string name="app_name_emerald">Aura Hi-Fi</string>
+    <string name="app_name_crimson">Velvet Audio</string>
+    <string name="app_name_platinum">Monolith</string>
+    <string name="app_name_cobalt">Nocturne</string>
 </resources>

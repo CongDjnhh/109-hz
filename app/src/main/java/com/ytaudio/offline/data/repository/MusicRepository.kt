@@ -52,6 +52,11 @@ class MusicRepository(
 
     suspend fun getTrackById(trackId: String): TrackEntity? = trackDao.getById(trackId)
 
+    suspend fun getDownloadedTracks(): List<TrackEntity> =
+        trackDao.getAllCachedTracks()
+            .groupBy { it.videoId }
+            .map { (_, rows) -> selectPreferredCachedRow(rows) }
+
     suspend fun importYouTubeLink(rawUrl: String): PlaylistEntity {
         val resolved = YouTubeExtractor.resolveUrl(rawUrl)
         return importResolvedPlaylist(resolved)
@@ -348,19 +353,145 @@ class MusicRepository(
         }
 
     suspend fun removeTrackFromPlaylist(trackId: String) {
-        val track = trackDao.getById(trackId) ?: return
-        val oldAudio = track.localAudioPath
-        val oldThumb = track.localThumbPath
+        removeTracksFromPlaylist(listOf(trackId))
+    }
+
+    suspend fun removeTracksFromPlaylist(trackIds: List<String>): Int {
+        val uniqueIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+
+        var removedCount = 0
+        val filesToMaybeDelete = mutableListOf<Triple<String, String?, String?>>()
+        val affectedPlaylists = mutableSetOf<String>()
+
         db.withTransaction {
-            trackDao.deleteById(trackId)
-            val count = trackDao.getTracksForPlaylist(track.playlistId).size
-            playlistDao.updateTrackCount(track.playlistId, count)
+            for (tid in uniqueIds) {
+                val track = trackDao.getById(tid) ?: continue
+                trackDao.deleteById(tid)
+                removedCount++
+                affectedPlaylists.add(track.playlistId)
+
+                if (track.playlistId == OFFLINE_DOWNLOADS_PLAYLIST_ID) {
+                    filesToMaybeDelete.add(Triple(track.videoId, track.localAudioPath, track.localThumbPath))
+                } else if (track.cacheState == CacheState.CACHED && !track.localAudioPath.isNullOrBlank()) {
+                    val remainingCached = trackDao.findAnyCachedByVideoId(track.videoId)
+                    if (remainingCached == null) {
+                        ensureOfflineDownloadsPlaylist()
+                        val preservedId = "${OFFLINE_DOWNLOADS_PLAYLIST_ID}_${track.videoId}"
+                        val nextOrder = trackDao.maxSortOrder(OFFLINE_DOWNLOADS_PLAYLIST_ID) + 1
+                        trackDao.upsert(
+                            track.copy(
+                                id = preservedId,
+                                playlistId = OFFLINE_DOWNLOADS_PLAYLIST_ID,
+                                sortOrder = nextOrder
+                            )
+                        )
+                        affectedPlaylists.add(OFFLINE_DOWNLOADS_PLAYLIST_ID)
+                    }
+                }
+            }
+
+            affectedPlaylists.forEach { pid ->
+                if (playlistDao.getById(pid) != null) {
+                    playlistDao.updateTrackCount(pid, trackDao.getTracksForPlaylist(pid).size)
+                }
+            }
         }
-        val other = trackDao.findAnyCachedByVideoId(track.videoId)
-        if (other == null) {
-            cacheManager.deleteAudioIfUnreferenced(oldAudio, oldThumb)
+
+        if (filesToMaybeDelete.isNotEmpty()) {
+            filesToMaybeDelete.forEach { (videoId, audioPath, thumbPath) ->
+                if (trackDao.findAnyCachedByVideoId(videoId) == null) {
+                    cacheManager.deleteAudioIfUnreferenced(audioPath, thumbPath)
+                }
+            }
+            cleanupOrphanedCacheFiles()
+        }
+        return removedCount
+    }
+
+    suspend fun deleteDownloadedTracks(videoIds: List<String>): Int {
+        val uniqueVideoIds = videoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueVideoIds.isEmpty()) return 0
+
+        var deletedCount = 0
+        val audioPathsToDelete = linkedSetOf<String>()
+        val thumbPathsToDelete = linkedSetOf<String>()
+
+        db.withTransaction {
+            for (videoId in uniqueVideoIds) {
+                val rows = trackDao.getTracksByVideoId(videoId)
+                if (rows.isEmpty()) continue
+
+                val hadOfflineCopy = rows.any {
+                    it.playlistId == OFFLINE_DOWNLOADS_PLAYLIST_ID ||
+                        it.cacheState == CacheState.CACHED ||
+                        !it.localAudioPath.isNullOrBlank() ||
+                        !it.localThumbPath.isNullOrBlank()
+                }
+                rows.forEach { row ->
+                    row.localAudioPath?.takeIf { it.isNotBlank() }?.let { audioPathsToDelete.add(it) }
+                    row.localThumbPath?.takeIf { it.isNotBlank() }?.let { thumbPathsToDelete.add(it) }
+                }
+
+                trackDao.deleteByPlaylistAndVideoId(OFFLINE_DOWNLOADS_PLAYLIST_ID, videoId)
+                trackDao.clearCacheByVideoId(videoId)
+                if (hadOfflineCopy) {
+                    deletedCount++
+                }
+            }
+
+            if (playlistDao.getById(OFFLINE_DOWNLOADS_PLAYLIST_ID) != null) {
+                playlistDao.updateTrackCount(
+                    OFFLINE_DOWNLOADS_PLAYLIST_ID,
+                    trackDao.getTracksForPlaylist(OFFLINE_DOWNLOADS_PLAYLIST_ID).size
+                )
+            }
+        }
+
+        audioPathsToDelete.forEach { audioPath ->
+            cacheManager.deleteAudioIfUnreferenced(audioPath, null)
+        }
+        thumbPathsToDelete.forEach { thumbPath ->
+            cacheManager.deleteAudioIfUnreferenced(null, thumbPath)
         }
         cleanupOrphanedCacheFiles()
+        return deletedCount
+    }
+
+    suspend fun removeTracksCache(trackIds: List<String>): Int {
+        val uniqueIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val videoIds = uniqueIds.mapNotNull { trackDao.getById(it)?.videoId }.distinct()
+        if (videoIds.isEmpty()) return 0
+        return deleteDownloadedTracks(videoIds)
+    }
+
+    private suspend fun ensureOfflineDownloadsPlaylist() {
+        if (playlistDao.getById(OFFLINE_DOWNLOADS_PLAYLIST_ID) == null) {
+            playlistDao.upsert(
+                PlaylistEntity(
+                    id = OFFLINE_DOWNLOADS_PLAYLIST_ID,
+                    sourceUrl = "local://offline-downloads",
+                    title = "Các nhạc đã tải",
+                    uploader = "109 Hz",
+                    thumbnailUrl = null,
+                    trackCount = 0
+                )
+            )
+        }
+    }
+
+    private fun selectPreferredCachedRow(rows: List<TrackEntity>): TrackEntity {
+        return rows.firstOrNull { isPlayableLocalFile(it.localAudioPath) }
+            ?: rows.firstOrNull { !it.localAudioPath.isNullOrBlank() && File(it.localAudioPath).let { f -> f.isFile && f.length() > 0L } }
+            ?: rows.firstOrNull { !it.localAudioPath.isNullOrBlank() }
+            ?: rows.first()
+    }
+
+    private fun isPlayableLocalFile(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        val f = File(path)
+        return f.isFile && f.length() >= 1024L
     }
 
     suspend fun saveOnlineTrackToPlaylist(
@@ -534,5 +665,9 @@ class MusicRepository(
             }
         }
         cleanupOrphanedCacheFiles()
+    }
+
+    companion object {
+        const val OFFLINE_DOWNLOADS_PLAYLIST_ID = "__offline_downloads__"
     }
 }

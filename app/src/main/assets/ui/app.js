@@ -110,6 +110,10 @@
     nowPlayingOpen: false,
     queueModalOpen: false,
     themeModalOpen: false,
+    brandModalOpen: false,
+    multiSelectMode: false,
+    selectedTrackIds: new Set(),
+    optimisticLauncherPreset: null,
     searchQuery: "",
     isSeeking: false,
     lastExtractedThumb: null,
@@ -250,6 +254,9 @@
   window.addEventListener("resize", syncLayoutOffsets);
 
   function switchTab(tabName) {
+    if (uiState.activeTab === "library" && tabName !== "library" && uiState.multiSelectMode) {
+      exitMultiSelectMode(false);
+    }
     if (tabName !== "settings" && uiState.activeTab !== "settings") {
       uiState.prevTab = uiState.activeTab;
     } else if (tabName === "settings" && uiState.activeTab !== "settings") {
@@ -264,6 +271,7 @@
     });
     const gearBtn = document.getElementById("btn-open-settings");
     if (gearBtn) gearBtn.classList.toggle("is-active", tabName === "settings");
+    updateBulkActionBar(virtualTracksRef);
     syncLayoutOffsets();
   }
 
@@ -281,6 +289,7 @@
   function openModal(title, builderFn, opts) {
     uiState.queueModalOpen = Boolean(opts && opts.isQueue);
     uiState.themeModalOpen = Boolean(opts && opts.isThemes);
+    uiState.brandModalOpen = Boolean(opts && opts.isBrand);
     modalTitle.textContent = title;
     modalBody.innerHTML = "";
     builderFn(modalBody);
@@ -290,6 +299,7 @@
   function closeModal() {
     uiState.queueModalOpen = false;
     uiState.themeModalOpen = false;
+    uiState.brandModalOpen = false;
     modalBackdrop.hidden = true;
   }
 
@@ -320,6 +330,10 @@
   window.__onAndroidBack = function () {
     if (!modalBackdrop.hidden) {
       closeModal();
+      return true;
+    }
+    if (uiState.multiSelectMode) {
+      exitMultiSelectMode(true);
       return true;
     }
     if (uiState.nowPlayingOpen) {
@@ -366,6 +380,9 @@
 
   function renderLibraryAndMetadata(s) {
     uiState.native = s;
+    if (s && s.launcherPreset) {
+      uiState.optimisticLauncherPreset = s.launcherPreset;
+    }
     document.getElementById("android-local-library-card").hidden =
       !bridge() || typeof bridge().pickLocalAudio !== "function";
     document.getElementById("android-library-backup-card").hidden =
@@ -375,7 +392,7 @@
       showToast(s.toast);
     }
 
-    const ver = s.ota ? s.ota.activeVersion : "3.4.0";
+    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.0";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -383,6 +400,7 @@
     renderHome(s);
     renderPlaylists(s);
     renderSyncBanner(s);
+    renderOfflineLibraryHeader(s);
     renderTracks(s);
     renderOnlineSearch(s);
     renderQuality(s);
@@ -392,6 +410,9 @@
     renderOta(s);
     if (uiState.queueModalOpen && !modalBackdrop.hidden) {
       renderQueueBody(modalBody, s);
+    }
+    if (uiState.brandModalOpen && !modalBackdrop.hidden) {
+      syncBrandLauncherPresetCards();
     }
     syncLayoutOffsets();
   }
@@ -1242,14 +1263,132 @@
       card.appendChild(title);
       card.appendChild(sub);
       card.addEventListener("click", function () {
+        if (uiState.multiSelectMode) exitMultiSelectMode(false);
+        if (uiState.libraryFilter === "offline") {
+          uiState.libraryFilter = "all";
+          document.querySelectorAll("#library-filters .filter-chip").forEach(function (c) {
+            c.classList.toggle("is-active", c.dataset.filter === "all");
+          });
+        }
         if (bridge()) bridge().selectPlaylist(pl.id);
+        if (uiState.native) {
+          renderSyncBanner(uiState.native);
+          renderOfflineLibraryHeader(uiState.native);
+          renderTracks(uiState.native);
+        }
       });
       rail.appendChild(card);
     });
   }
 
+  function getDownloadedTracksList(s) {
+    if (!s) return [];
+    if (Array.isArray(s.downloadedTracks)) {
+      return s.downloadedTracks;
+    }
+    const seen = new Set();
+    const result = [];
+    const pools = [s.tracks || [], s.favorites || [], s.history || []];
+    pools.forEach(function (pool) {
+      pool.forEach(function (tr) {
+        if (!tr || tr.cacheState !== "CACHED") return;
+        const key = tr.videoId || tr.id;
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        result.push(tr);
+      });
+    });
+    return result;
+  }
+
+  function renderOfflineLibraryHeader(s) {
+    const header = document.getElementById("offline-library-header");
+    if (!header) return;
+    const downloaded = getDownloadedTracksList(s);
+    const countBadge = document.getElementById("offline-filter-count");
+    if (countBadge) countBadge.textContent = String(downloaded.length);
+
+    if (uiState.libraryFilter !== "offline") {
+      header.hidden = true;
+      return;
+    }
+    header.hidden = false;
+    const countPill = document.getElementById("offline-lib-count-pill");
+    const sizePill = document.getElementById("offline-lib-size-pill");
+    if (countPill) countPill.textContent = downloaded.length + " bài";
+    if (sizePill) sizePill.textContent = formatBytes(Number((s && s.cacheBytes) || 0));
+  }
+
+  function exitMultiSelectMode(rerender) {
+    uiState.multiSelectMode = false;
+    uiState.selectedTrackIds.clear();
+    updateBulkActionBar(virtualTracksRef);
+    if (rerender && uiState.native) {
+      renderTracks(uiState.native);
+    } else {
+      const listEl = document.getElementById("track-list");
+      if (listEl) {
+        listEl.classList.remove("is-multiselect");
+        listEl.querySelectorAll(".track-row.is-selected").forEach(function (r) {
+          r.classList.remove("is-selected");
+          r.setAttribute("aria-selected", "false");
+        });
+      }
+      const toggleBtn = document.getElementById("btn-multi-select");
+      if (toggleBtn) {
+        toggleBtn.classList.remove("is-active");
+        toggleBtn.textContent = "Chọn nhiều";
+      }
+    }
+  }
+
+  function updateBulkActionBar(visibleTracks) {
+    const bar = document.getElementById("bulk-action-bar");
+    if (!bar) return;
+    const show = Boolean(uiState.multiSelectMode && uiState.activeTab === "library");
+    bar.hidden = !show;
+    document.body.classList.toggle("is-bulk-selecting", show);
+    if (!show) return;
+
+    const list = Array.isArray(visibleTracks) ? visibleTracks : [];
+    const n = uiState.selectedTrackIds.size;
+    const countEl = document.getElementById("bulk-selected-count");
+    if (countEl) countEl.textContent = "Đã chọn " + n + " bài";
+
+    const selectAllBtn = document.getElementById("btn-bulk-select-all");
+    if (selectAllBtn) {
+      const allSelected = list.length > 0 && list.every(function (t) { return uiState.selectedTrackIds.has(t.id); });
+      selectAllBtn.textContent = allSelected ? "Bỏ chọn" : "Chọn tất cả";
+    }
+
+    const btnRemPl = document.getElementById("btn-bulk-remove-playlist");
+    const btnRemCache = document.getElementById("btn-bulk-remove-cache");
+    const btnDelDl = document.getElementById("btn-bulk-delete-downloaded");
+    const isOffline = uiState.libraryFilter === "offline";
+
+    if (btnRemPl) {
+      btnRemPl.hidden = isOffline;
+      btnRemPl.disabled = n === 0;
+      btnRemPl.textContent = "Xóa khỏi playlist (" + n + ")";
+    }
+    if (btnRemCache) {
+      btnRemCache.hidden = isOffline;
+      btnRemCache.disabled = n === 0;
+      btnRemCache.textContent = "Xóa file offline (" + n + ")";
+    }
+    if (btnDelDl) {
+      btnDelDl.hidden = !isOffline;
+      btnDelDl.disabled = n === 0;
+      btnDelDl.textContent = "Xóa nhạc đã tải (" + n + ")";
+    }
+  }
+
   function renderSyncBanner(s) {
     const banner = document.getElementById("sync-banner");
+    if (uiState.libraryFilter === "offline") {
+      banner.hidden = true;
+      return;
+    }
     const activePl = (s.playlists || []).find(function (p) { return p.id === s.activePlaylistId; });
     const sync = s.sync || {};
     const hasPending = activePl && activePl.cachedCount < activePl.trackCount;
@@ -1339,7 +1478,7 @@
       sourceTracks = applyLocalPlaylistOrder(s.activePlaylistId, sourceTracks);
     }
     if (filter === "offline") {
-      sourceTracks = sourceTracks.filter(function (t) { return t.cacheState === "CACHED"; });
+      sourceTracks = getDownloadedTracksList(s);
     } else if (filter === "favorites") {
       sourceTracks = s.favorites || [];
     } else if (filter === "history") {
@@ -1356,11 +1495,19 @@
   function renderTracks(s) {
     const toolbar = document.getElementById("library-toolbar");
     const listEl = document.getElementById("track-list");
+    const downloaded = getDownloadedTracksList(s);
+    const countBadge = document.getElementById("offline-filter-count");
+    if (countBadge) countBadge.textContent = String(downloaded.length);
 
-    const hasAnyCollection = Boolean(s.activePlaylistId) || (s.favorites && s.favorites.length) || (s.history && s.history.length);
+    const hasAnyCollection =
+      Boolean(s.activePlaylistId) ||
+      downloaded.length > 0 ||
+      (s.favorites && s.favorites.length) ||
+      (s.history && s.history.length);
     toolbar.hidden = !hasAnyCollection;
 
     if (!hasAnyCollection) {
+      if (uiState.multiSelectMode) exitMultiSelectMode(false);
       virtualTracksRef = [];
       lastTrackListKey = "";
       listEl.innerHTML = "";
@@ -1382,12 +1529,43 @@
     const filtered = getFilteredTracks(s);
     virtualTracksRef = filtered;
 
+    const validIds = new Set(filtered.map(function (t) { return t.id; }));
+    uiState.selectedTrackIds.forEach(function (id) {
+      if (!validIds.has(id)) uiState.selectedTrackIds.delete(id);
+    });
+
+    const isOffline = uiState.libraryFilter === "offline";
+    const isPlaylistView = uiState.libraryFilter === "all";
+    const canMultiSelect = (isPlaylistView || isOffline) && (filtered.length > 0 || uiState.multiSelectMode);
+    if (!canMultiSelect && uiState.multiSelectMode) {
+      uiState.multiSelectMode = false;
+      uiState.selectedTrackIds.clear();
+    }
+
+    const btnPlayAll = document.getElementById("btn-play-all");
+    const btnRename = document.getElementById("btn-rename-playlist");
+    const btnDelete = document.getElementById("btn-delete-playlist");
+    const btnMulti = document.getElementById("btn-multi-select");
+    if (btnPlayAll) btnPlayAll.hidden = isOffline;
+    if (btnRename) btnRename.hidden = !isPlaylistView || !s.activePlaylistId;
+    if (btnDelete) btnDelete.hidden = !isPlaylistView || !s.activePlaylistId;
+    if (btnMulti) {
+      btnMulti.hidden = !canMultiSelect;
+      btnMulti.classList.toggle("is-active", uiState.multiSelectMode);
+      btnMulti.textContent = uiState.multiSelectMode ? "Hủy chọn" : "Chọn nhiều";
+    }
+    listEl.classList.toggle("is-multiselect", uiState.multiSelectMode);
+
     if (!filtered.length) {
       lastTrackListKey = "";
       listEl.innerHTML = "";
+      const dragHintEl = document.getElementById("playlist-drag-hint");
+      if (dragHintEl) dragHintEl.hidden = true;
       const none = document.createElement("div");
       none.className = "empty-box";
-      if (uiState.libraryFilter === "favorites") {
+      if (uiState.libraryFilter === "offline") {
+        none.textContent = "Chưa có bài hát nào được tải offline. Hãy tải nhạc từ playlist hoặc mục Tìm kiếm.";
+      } else if (uiState.libraryFilter === "favorites") {
         none.textContent = "Chưa có bài hát yêu thích nào. Chạm biểu tượng trái tim để lưu bài bạn thích.";
       } else if (uiState.libraryFilter === "history") {
         none.textContent = "Chưa có lịch sử nghe gần đây.";
@@ -1395,10 +1573,12 @@
         none.textContent = "Không tìm thấy bài hát phù hợp.";
       }
       listEl.appendChild(none);
+      updateBulkActionBar(filtered);
       return;
     }
 
     renderVirtualTrackWindow(s, filtered);
+    updateBulkActionBar(filtered);
   }
 
   function buildTrackRowSignature(tr) {
@@ -1409,8 +1589,11 @@
 
   function createOrUpdateTrackRow(existingRow, tr, isPlaying) {
     const sig = buildTrackRowSignature(tr);
-    if (existingRow && existingRow.dataset.sig === sig) {
+    const isSelected = Boolean(uiState.multiSelectMode && uiState.selectedTrackIds.has(tr.id));
+    if (existingRow && existingRow.dataset.sig === sig && existingRow._els) {
       existingRow.classList.toggle("is-playing", Boolean(isPlaying));
+      existingRow.classList.toggle("is-selected", isSelected);
+      existingRow.setAttribute("aria-selected", isSelected ? "true" : "false");
       existingRow._trackData = tr;
       return existingRow;
     }
@@ -1419,9 +1602,16 @@
     row.dataset.trackId = tr.id;
     row.dataset.sig = sig;
     row._trackData = tr;
-    row.className = "track-row" + (isPlaying ? " is-playing" : "");
+    row.className = "track-row" + (isPlaying ? " is-playing" : "") + (isSelected ? " is-selected" : "");
+    row.setAttribute("aria-selected", isSelected ? "true" : "false");
 
-    if (!existingRow) {
+    if (!existingRow || !row._els) {
+      row.innerHTML = "";
+      const check = document.createElement("span");
+      check.className = "tr-select-check";
+      check.setAttribute("aria-hidden", "true");
+      check.innerHTML = '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>';
+
       const thumb = document.createElement("div");
       thumb.className = "tr-thumb";
 
@@ -1442,6 +1632,7 @@
       favBtn.className = "tr-fav-btn";
       favBtn.addEventListener("click", function (e) {
         e.stopPropagation();
+        if (uiState.multiSelectMode) return;
         triggerHaptic("confirm");
         if (bridge() && row._trackData) bridge().toggleFavorite(row._trackData.id);
       });
@@ -1453,21 +1644,45 @@
       more.setAttribute("aria-label", "Tùy chọn bài hát");
       more.addEventListener("click", function (e) {
         e.stopPropagation();
+        if (uiState.multiSelectMode) return;
         if (row._trackData) openTrackMenu(row._trackData);
       });
 
+      row.appendChild(check);
       row.appendChild(thumb);
       row.appendChild(info);
       row.appendChild(status);
       row.appendChild(favBtn);
       row.appendChild(more);
+      row._els = { check: check, thumb: thumb, title: t, sub: sub, status: status, favBtn: favBtn, more: more };
 
       row.addEventListener("click", function () {
         if (Date.now() - lastDragEndedAt < 350) return;
-        triggerHaptic("tick");
         const curTr = row._trackData;
-        if (!bridge() || !curTr) return;
-        if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
+        if (!curTr) return;
+        if (uiState.multiSelectMode) {
+          triggerHaptic("tick");
+          if (uiState.selectedTrackIds.has(curTr.id)) {
+            uiState.selectedTrackIds.delete(curTr.id);
+            row.classList.remove("is-selected");
+            row.setAttribute("aria-selected", "false");
+          } else {
+            uiState.selectedTrackIds.add(curTr.id);
+            row.classList.add("is-selected");
+            row.setAttribute("aria-selected", "true");
+          }
+          updateBulkActionBar(virtualTracksRef);
+          return;
+        }
+        triggerHaptic("tick");
+        if (!bridge()) return;
+        if (uiState.libraryFilter === "offline") {
+          if (typeof bridge().playDownloadedTracks === "function") {
+            bridge().playDownloadedTracks(curTr.id, false);
+          } else {
+            bridge().playTrack(curTr.id, curTr.playlistId);
+          }
+        } else if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
           bridge().playCollection(uiState.libraryFilter, curTr.id, false);
         } else {
           bridge().playTrack(curTr.id, curTr.playlistId);
@@ -1475,19 +1690,19 @@
       });
     }
 
-    const thumb = row.children[0];
+    const els = row._els;
+    els.thumb.innerHTML = "";
     if (tr.thumbnail) {
-      setSafeImage(thumb, tr.thumbnail);
+      if (!setSafeImage(els.thumb, tr.thumbnail)) els.thumb.innerHTML = musicNoteSvg(18);
     } else {
-      thumb.innerHTML = musicNoteSvg(18);
+      els.thumb.innerHTML = musicNoteSvg(18);
     }
 
-    const info = row.children[1];
-    info.children[0].textContent = tr.title;
+    els.title.textContent = tr.title;
     const codecShort = tr.codec ? " · " + tr.codec.split(" ")[0].toUpperCase() + (tr.bitrateKbps > 0 ? " " + tr.bitrateKbps + "k" : "") : "";
-    info.children[1].textContent = tr.artist + " · " + tr.durationText + codecShort;
+    els.sub.textContent = tr.artist + " · " + tr.durationText + codecShort;
 
-    const status = row.children[2];
+    const status = els.status;
     status.className = "tr-status";
     if (tr.cacheState === "CACHED") {
       status.classList.add("is-cached");
@@ -1507,7 +1722,7 @@
       status.textContent = "Chờ";
     }
 
-    const favBtn = row.children[3];
+    const favBtn = els.favBtn;
     favBtn.className = "tr-fav-btn" + (tr.isFavorite ? " is-fav" : "");
     favBtn.innerHTML = heartSvg(Boolean(tr.isFavorite));
     favBtn.setAttribute("aria-label", tr.isFavorite ? "Bỏ yêu thích" : "Yêu thích");
@@ -1559,6 +1774,7 @@
     const canReorderPlaylist =
       Boolean(s.activePlaylistId) &&
       uiState.libraryFilter === "all" &&
+      !uiState.multiSelectMode &&
       !uiState.searchQuery &&
       total > 1;
     if (dragHintEl) {
@@ -1577,6 +1793,7 @@
           cur &&
           cur.activePlaylistId &&
           uiState.libraryFilter === "all" &&
+          !uiState.multiSelectMode &&
           !uiState.searchQuery &&
           virtualTracksRef.length > 1
         );
@@ -1652,7 +1869,12 @@
       };
 
       addAction("Phát ngay", "", function () {
-        if (bridge()) bridge().playTrack(tr.id, tr.playlistId);
+        if (!bridge()) return;
+        if (uiState.libraryFilter === "offline" && typeof bridge().playDownloadedTracks === "function") {
+          bridge().playDownloadedTracks(tr.id, false);
+        } else {
+          bridge().playTrack(tr.id, tr.playlistId);
+        }
       });
       if (tr.cacheState === "CACHED") {
         addAction("Phát tiếp theo", "", function () {
@@ -1667,14 +1889,25 @@
       addAction("Tải lại cache bài này", "", function () {
         if (bridge()) bridge().recacheTrack(tr.id);
       });
-      if (tr.cacheState === "CACHED") {
-        addAction("Xóa file offline bài này khỏi máy", "is-danger", function () {
-          if (bridge()) bridge().removeTrackCache(tr.id);
+      if (uiState.libraryFilter === "offline") {
+        addAction("Xóa nhạc đã tải khỏi máy", "is-danger", function () {
+          if (!bridge()) return;
+          if (typeof bridge().deleteDownloadedTracks === "function") {
+            bridge().deleteDownloadedTracks(JSON.stringify([tr.videoId || tr.id]));
+          } else {
+            bridge().removeTrackCache(tr.id);
+          }
+        });
+      } else {
+        if (tr.cacheState === "CACHED") {
+          addAction("Xóa file offline bài này khỏi máy", "is-danger", function () {
+            if (bridge()) bridge().removeTrackCache(tr.id);
+          });
+        }
+        addAction("Xóa bài khỏi playlist này (giữ file đã tải)", "is-danger", function () {
+          if (bridge()) bridge().removeTrackFromPlaylist(tr.id);
         });
       }
-      addAction("Xóa bài khỏi playlist này", "is-danger", function () {
-        if (bridge()) bridge().removeTrackFromPlaylist(tr.id);
-      });
     });
   }
 
@@ -1784,24 +2017,74 @@
 
   function renderOta(s) {
     const ota = s.ota;
-    if (!ota) return;
-    const urlInput = document.getElementById("ota-url-input");
-    if (document.activeElement !== urlInput && ota.manifestUrl) {
-      urlInput.value = ota.manifestUrl;
-    }
-    document.getElementById("ota-status-text").textContent = ota.lastStatus || "";
-    const checkBtn = document.getElementById("btn-ota-check");
-    checkBtn.disabled = Boolean(ota.isChecking);
-    checkBtn.textContent = ota.isChecking ? "Đang kiểm tra..." : "Kiểm tra cập nhật";
-    document.getElementById("btn-ota-reset").hidden = !ota.isCustomBundleActive;
+    const appUp = s.appUpdate || null;
+    if (ota) {
+      const urlInput = document.getElementById("ota-url-input");
+      if (urlInput && document.activeElement !== urlInput && ota.manifestUrl) {
+        urlInput.value = ota.manifestUrl;
+      }
+      const otaText = document.getElementById("ota-status-text");
+      if (otaText) otaText.textContent = ota.lastStatus || "";
+      const resetBtn = document.getElementById("btn-ota-reset");
+      if (resetBtn) resetBtn.hidden = !ota.isCustomBundleActive;
 
-    const banner = document.getElementById("ota-banner");
-    if (ota.availableVersion && ota.availableVersion !== ota.activeVersion) {
-      banner.hidden = false;
-      document.getElementById("ota-banner-title").textContent = "Có bản cập nhật " + ota.availableVersion;
-      document.getElementById("ota-banner-notes").textContent = ota.availableNotes || "Cập nhật giao diện trực tiếp không cần cài APK";
-    } else {
-      banner.hidden = true;
+      const banner = document.getElementById("ota-banner");
+      if (banner) {
+        if (ota.availableVersion && ota.availableVersion !== ota.activeVersion) {
+          banner.hidden = false;
+          document.getElementById("ota-banner-title").textContent = "Có bản cập nhật " + ota.availableVersion;
+          document.getElementById("ota-banner-notes").textContent = ota.availableNotes || "Cập nhật giao diện trực tiếp không cần cài APK";
+        } else {
+          banner.hidden = true;
+        }
+      }
+    }
+
+    const apkStatusEl = document.getElementById("apk-status-text");
+    const apkAvailBox = document.getElementById("apk-update-available");
+    const apkNotesEl = document.getElementById("apk-release-notes");
+    const apkDlBtn = document.getElementById("btn-apk-download");
+    const apkProgWrap = document.getElementById("apk-progress-wrap");
+    const apkProgFill = document.getElementById("apk-progress-fill");
+    const apkProgLabel = document.getElementById("apk-progress-label");
+
+    if (apkStatusEl && apkAvailBox) {
+      if (appUp) {
+        apkStatusEl.textContent = appUp.status || (appUp.availableVersion
+          ? "Phát hiện bản App mới " + appUp.availableVersion
+          : "Đang dùng phiên bản APK mới nhất");
+        if (appUp.availableVersion) {
+          apkAvailBox.hidden = false;
+          const notes = String(appUp.releaseNotes || "").trim();
+          if (apkNotesEl) {
+            apkNotesEl.textContent = notes;
+            apkNotesEl.hidden = !notes;
+          }
+          const pct = Math.min(100, Math.max(0, Math.round(Number(appUp.downloadProgress || 0))));
+          const downloading = Boolean(appUp.isDownloading);
+          if (apkDlBtn) {
+            apkDlBtn.disabled = downloading;
+            apkDlBtn.textContent = downloading
+              ? "Đang tải bản App mới (" + pct + "%)..."
+              : "Cập nhật phiên bản App mới (" + appUp.availableVersion + ")";
+          }
+          if (apkProgWrap) apkProgWrap.hidden = !downloading && pct <= 0;
+          if (apkProgFill) apkProgFill.style.width = pct + "%";
+          if (apkProgLabel) apkProgLabel.textContent = pct + "%";
+        } else {
+          apkAvailBox.hidden = true;
+        }
+      } else {
+        apkStatusEl.textContent = "Đang dùng phiên bản APK hiện tại";
+        apkAvailBox.hidden = true;
+      }
+    }
+
+    const checkBtn = document.getElementById("btn-ota-check");
+    if (checkBtn) {
+      const checking = Boolean((ota && ota.isChecking) || (appUp && appUp.isChecking));
+      checkBtn.disabled = checking;
+      checkBtn.textContent = checking ? "Đang kiểm tra..." : "Kiểm tra cập nhật";
     }
   }
 
@@ -1948,8 +2231,15 @@
             fn: function () { promptCreatePlaylist(); }
           },
           {
-            label: "🔄 Kiểm tra cập nhật giao diện OTA",
-            fn: function () { if (bridge()) bridge().checkAndApplyOta(); }
+            label: "🔄 Kiểm tra cập nhật ứng dụng & giao diện OTA",
+            fn: function () {
+              if (bridge()) {
+                bridge().checkAndApplyOta();
+                if (typeof bridge().checkNativeAppUpdate === "function") {
+                  bridge().checkNativeAppUpdate();
+                }
+              }
+            }
           }
         ].forEach(function (item) {
           const b = document.createElement("button");
@@ -1967,7 +2257,106 @@
   }
 
   const BRAND_STORAGE_KEY = "hz109_custom_brand_v1";
+
+  const ANDROID_LAUNCHER_PRESETS = [
+    {
+      id: "default",
+      name: "109 Hz",
+      edition: "Obsidian Gold",
+      bgStart: "#07070B",
+      bgEnd: "#221A12",
+      ring: "rgba(223,183,133,0.28)",
+      primary: "#FAE8C8",
+      secondary: "#DFB785",
+      deep: "#A8793A",
+      jewel: "#E86A58"
+    },
+    {
+      id: "emerald",
+      name: "Aura Hi-Fi",
+      edition: "Midnight Emerald",
+      bgStart: "#04130D",
+      bgEnd: "#0D3826",
+      ring: "rgba(152,227,189,0.3)",
+      primary: "#D8F7E6",
+      secondary: "#7AD8A8",
+      deep: "#3E9C6E",
+      jewel: "#E5C07B"
+    },
+    {
+      id: "crimson",
+      name: "Velvet Audio",
+      edition: "Royal Crimson",
+      bgStart: "#160509",
+      bgEnd: "#3E0E1A",
+      ring: "rgba(242,193,178,0.28)",
+      primary: "#FBE3DB",
+      secondary: "#E2A496",
+      deep: "#A85D55",
+      jewel: "#F5D28C"
+    },
+    {
+      id: "platinum",
+      name: "Monolith",
+      edition: "Pure Platinum",
+      bgStart: "#0D0F14",
+      bgEnd: "#232834",
+      ring: "rgba(205,216,232,0.3)",
+      primary: "#F3F7FC",
+      secondary: "#B8C4D6",
+      deep: "#79879C",
+      jewel: "#7CC4FA"
+    },
+    {
+      id: "cobalt",
+      name: "Nocturne",
+      edition: "Deep Cobalt",
+      bgStart: "#050B18",
+      bgEnd: "#11254A",
+      ring: "rgba(147,197,253,0.3)",
+      primary: "#E0F0FF",
+      secondary: "#6FA8F5",
+      deep: "#3569B8",
+      jewel: "#F4C97A"
+    }
+  ];
+
+  function renderLuxuryPrismSvg(palette, size, uid, includeBg) {
+    const p = palette || ANDROID_LAUNCHER_PRESETS[0];
+    const gid = "lp_" + uid;
+    const bgId = "lbg_" + uid;
+    const bgRect = includeBg
+      ? '<rect x="1" y="1" width="46" height="46" rx="12" fill="url(#' + bgId + ')" stroke="' + p.ring + '" stroke-width="1"/>' +
+        '<circle cx="24" cy="24" r="19" stroke="' + p.ring + '" stroke-width="0.9"/>' +
+        '<circle cx="24" cy="24" r="15" stroke="' + p.ring + '" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>'
+      : '<circle cx="24" cy="24" r="20" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.2"/>';
+    return (
+      '<svg viewBox="0 0 48 48" width="' + size + '" height="' + size + '" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+      "<defs>" +
+      '<linearGradient id="' + gid + '" x1="12" y1="8" x2="36" y2="40" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="' + p.primary + '"/>' +
+      '<stop offset="52%" stop-color="' + p.secondary + '"/>' +
+      '<stop offset="100%" stop-color="' + p.deep + '"/>' +
+      "</linearGradient>" +
+      (includeBg
+        ? '<radialGradient id="' + bgId + '" cx="30%" cy="22%" r="85%"><stop offset="0%" stop-color="' + p.bgEnd + '"/><stop offset="100%" stop-color="' + p.bgStart + '"/></radialGradient>'
+        : "") +
+      "</defs>" +
+      bgRect +
+      '<path d="M9.5 29.5A16 16 0 0 1 35 12.2" stroke="url(#' + gid + ')" stroke-width="1.7" stroke-linecap="round"/>' +
+      '<path d="M24 8.5L36.5 34.5L24 29.2L11.5 34.5L24 8.5Z" fill="url(#' + gid + ')" fill-opacity="0.22" stroke="url(#' + gid + ')" stroke-width="2" stroke-linejoin="round"/>' +
+      '<path d="M24 8.5V29.2" stroke="' + p.primary + '" stroke-width="1.4" stroke-linecap="round"/>' +
+      '<circle cx="24" cy="22.5" r="2.7" fill="' + p.jewel + '" stroke="' + p.primary + '" stroke-width="1"/>' +
+      "</svg>"
+    );
+  }
+
   const BRAND_PRESET_ICONS = [
+    {
+      id: "prism",
+      label: "Prism Hi-Fi",
+      svg: renderLuxuryPrismSvg(ANDROID_LAUNCHER_PRESETS[0], 22, "studio_prism", false)
+    },
     {
       id: "wave",
       label: "Sóng âm",
@@ -2006,7 +2395,7 @@
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && typeof parsed === "object") return parsed;
     } catch (_) {}
-    return { name: "109 Hz", subtitle: "Studio · Chạm để mở Menu", iconId: "wave", customImage: "" };
+    return { name: "109 Hz", subtitle: "Studio · Chạm để mở Menu", iconId: "prism", customImage: "" };
   }
 
   function applyCustomBrand(brand) {
@@ -2042,21 +2431,98 @@
     }
   }
 
+  function getActiveLauncherPresetId() {
+    if (uiState.optimisticLauncherPreset) return uiState.optimisticLauncherPreset;
+    if (uiState.native && uiState.native.launcherPreset) return uiState.native.launcherPreset;
+    return "default";
+  }
+
+  function syncBrandLauncherPresetCards() {
+    const activeId = getActiveLauncherPresetId();
+    modalBody.querySelectorAll(".launcher-preset-card").forEach(function (card) {
+      const active = card.dataset.launcherPreset === activeId;
+      card.classList.toggle("is-active", active);
+      card.setAttribute("aria-pressed", active ? "true" : "false");
+      const badge = card.querySelector(".launcher-active-badge");
+      if (badge) badge.hidden = !active;
+    });
+  }
+
   function openBrandCustomizeModal() {
     const cur = loadCustomBrand();
-    let selectedIconId = cur.iconId || "wave";
+    let selectedIconId = cur.iconId || "prism";
     let customImage = cur.customImage || "";
 
-    openModal("Tùy chỉnh Tên & Biểu tượng App", function (body) {
+    openModal("Studio Biểu tượng & Thương hiệu App", function (body) {
       const wrap = document.createElement("div");
-      wrap.className = "brand-editor";
+      wrap.className = "brand-editor brand-studio-scroll";
+
+      // Section 1: Real Android Launcher Icon & Name Presets
+      const sec1 = document.createElement("div");
+      sec1.className = "brand-section";
+      const sec1Kicker = document.createElement("p");
+      sec1Kicker.className = "kicker";
+      sec1Kicker.textContent = "MÀN HÌNH CHÍNH ANDROID · 5 PHIÊN BẢN CAO CẤP";
+      const sec1Title = document.createElement("h4");
+      sec1Title.className = "brand-section-title";
+      sec1Title.textContent = "Đổi Icon & Tên ngoài màn hình chính Android";
+      const sec1Desc = document.createElement("p");
+      sec1Desc.className = "brand-section-desc";
+      sec1Desc.textContent = "Chạm phiên bản để áp dụng ngay biểu tượng và tên app thật ngoài Launcher Android.";
+
+      const presetGrid = document.createElement("div");
+      presetGrid.className = "launcher-preset-grid";
+      presetGrid.id = "launcher-preset-grid";
+
+      ANDROID_LAUNCHER_PRESETS.forEach(function (preset) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "launcher-preset-card";
+        card.dataset.launcherPreset = preset.id;
+        card.innerHTML =
+          '<div class="launcher-preset-icon">' + renderLuxuryPrismSvg(preset, 44, "card_" + preset.id, true) + "</div>" +
+          '<div class="launcher-preset-meta">' +
+          "<strong></strong>" +
+          "<span></span>" +
+          "</div>" +
+          '<span class="launcher-active-badge" hidden>Đang dùng</span>';
+        card.querySelector("strong").textContent = preset.name;
+        card.querySelector("span").textContent = preset.edition;
+        card.addEventListener("click", function () {
+          triggerHaptic("confirm");
+          if (bridge() && typeof bridge().setLauncherIconPreset === "function") {
+            uiState.optimisticLauncherPreset = preset.id;
+            bridge().setLauncherIconPreset(preset.id);
+            syncBrandLauncherPresetCards();
+            showToast("Đã chọn biểu tượng " + preset.name + " (" + preset.edition + ").");
+          } else {
+            showToast("Tính năng đổi icon màn hình chính cần APK 3.5.0 trở lên.");
+          }
+        });
+        presetGrid.appendChild(card);
+      });
+
+      sec1.appendChild(sec1Kicker);
+      sec1.appendChild(sec1Title);
+      sec1.appendChild(sec1Desc);
+      sec1.appendChild(presetGrid);
+
+      // Section 2: Custom Name & Photo (In-App + Pin Custom Android Home Shortcut)
+      const sec2 = document.createElement("div");
+      sec2.className = "brand-section";
+      const sec2Kicker = document.createElement("p");
+      sec2Kicker.className = "kicker";
+      sec2Kicker.textContent = "CÁ NHÂN HÓA TỰ DO · TRONG APP & GHIM LỐI TẮT";
+      const sec2Title = document.createElement("h4");
+      sec2Title.className = "brand-section-title";
+      sec2Title.textContent = "Tên & Ảnh tự chọn (Trong App + Ghim màn hình chính)";
 
       const nameLabel = document.createElement("label");
       nameLabel.className = "brand-field-label";
       nameLabel.textContent = "Tên ứng dụng";
       const nameInput = document.createElement("input");
       nameInput.type = "text";
-      nameInput.className = "input-field";
+      nameInput.className = "text-input";
       nameInput.id = "brand-name-input";
       nameInput.maxLength = 28;
       nameInput.value = cur.name || "109 Hz";
@@ -2067,14 +2533,14 @@
       subLabel.textContent = "Phụ đề dưới tên";
       const subInput = document.createElement("input");
       subInput.type = "text";
-      subInput.className = "input-field";
+      subInput.className = "text-input";
       subInput.id = "brand-subtitle-input";
       subInput.maxLength = 42;
       subInput.value = cur.subtitle || "Studio · Chạm để mở Menu";
 
       const iconLabel = document.createElement("div");
       iconLabel.className = "brand-field-label";
-      iconLabel.textContent = "Chọn biểu tượng Studio";
+      iconLabel.textContent = "Chọn biểu tượng Studio trong App";
       const grid = document.createElement("div");
       grid.className = "brand-icon-grid";
 
@@ -2108,8 +2574,8 @@
       fileInp.hidden = true;
       const uploadBtn = document.createElement("button");
       uploadBtn.type = "button";
-      uploadBtn.className = "btn-ghost";
-      uploadBtn.textContent = "🖼️ Chọn ảnh biểu tượng từ máy";
+      uploadBtn.className = "btn-surface";
+      uploadBtn.textContent = "🖼️ Chọn ảnh từ máy";
       uploadBtn.addEventListener("click", function () { fileInp.click(); });
       fileInp.addEventListener("change", function () {
         const file = fileInp.files && fileInp.files[0];
@@ -2137,11 +2603,26 @@
       uploadRow.appendChild(fileInp);
       uploadRow.appendChild(uploadBtn);
 
+      const pinBtn = document.createElement("button");
+      pinBtn.type = "button";
+      pinBtn.className = "btn-surface btn-full brand-pin-btn";
+      pinBtn.id = "btn-pin-home-shortcut";
+      pinBtn.textContent = "📌 Ghim ra màn hình chính Android";
+      pinBtn.addEventListener("click", function () {
+        const shortcutName = nameInput.value.trim() || "109 Hz";
+        triggerHaptic("confirm");
+        if (bridge() && typeof bridge().pinCustomHomeShortcut === "function") {
+          bridge().pinCustomHomeShortcut(shortcutName, customImage || "");
+        } else {
+          showToast("Tính năng ghim icon tự chọn cần APK phiên bản 3.5.0 trở lên.");
+        }
+      });
+
       const actionsRow = document.createElement("div");
       actionsRow.className = "brand-actions-row";
       const resetBtn = document.createElement("button");
       resetBtn.type = "button";
-      resetBtn.className = "btn-ghost";
+      resetBtn.className = "btn-surface";
       resetBtn.textContent = "Mặc định";
       resetBtn.addEventListener("click", function () {
         try { localStorage.removeItem(BRAND_STORAGE_KEY); } catch (_) {}
@@ -2172,16 +2653,23 @@
       actionsRow.appendChild(resetBtn);
       actionsRow.appendChild(saveBtn);
 
-      wrap.appendChild(nameLabel);
-      wrap.appendChild(nameInput);
-      wrap.appendChild(subLabel);
-      wrap.appendChild(subInput);
-      wrap.appendChild(iconLabel);
-      wrap.appendChild(grid);
-      wrap.appendChild(uploadRow);
-      wrap.appendChild(actionsRow);
+      sec2.appendChild(sec2Kicker);
+      sec2.appendChild(sec2Title);
+      sec2.appendChild(nameLabel);
+      sec2.appendChild(nameInput);
+      sec2.appendChild(subLabel);
+      sec2.appendChild(subInput);
+      sec2.appendChild(iconLabel);
+      sec2.appendChild(grid);
+      sec2.appendChild(uploadRow);
+      sec2.appendChild(pinBtn);
+      sec2.appendChild(actionsRow);
+
+      wrap.appendChild(sec1);
+      wrap.appendChild(sec2);
       body.appendChild(wrap);
-    });
+      syncBrandLauncherPresetCards();
+    }, { isBrand: true });
   }
 
   applyCustomBrand();
@@ -2194,14 +2682,188 @@
 
   document.querySelectorAll(".filter-chip").forEach(function (chip) {
     chip.addEventListener("click", function () {
-      uiState.libraryFilter = chip.dataset.filter || "all";
+      const nextFilter = chip.dataset.filter || "all";
+      if (uiState.multiSelectMode && nextFilter !== uiState.libraryFilter) {
+        exitMultiSelectMode(false);
+      }
+      uiState.libraryFilter = nextFilter;
       document.querySelectorAll(".filter-chip").forEach(function (c) {
         c.classList.toggle("is-active", c === chip);
       });
       triggerHaptic("tick");
-      if (uiState.native) renderTracks(uiState.native);
+      if (uiState.native) {
+        renderSyncBanner(uiState.native);
+        renderOfflineLibraryHeader(uiState.native);
+        renderTracks(uiState.native);
+      }
     });
   });
+
+  function playOfflineDownloads(shuffle) {
+    const s = uiState.native;
+    if (!bridge() || !s) return;
+    triggerHaptic("confirm");
+    if (typeof bridge().playDownloadedTracks === "function") {
+      bridge().playDownloadedTracks(null, Boolean(shuffle));
+      return;
+    }
+    const list = getDownloadedTracksList(s);
+    if (s.activePlaylistId) {
+      bridge().playAll(s.activePlaylistId, Boolean(shuffle));
+    } else if (list.length > 0) {
+      bridge().playTrack(list[0].id, list[0].playlistId);
+    }
+  }
+
+  const btnOfflinePlayAll = document.getElementById("btn-offline-play-all");
+  if (btnOfflinePlayAll) {
+    btnOfflinePlayAll.addEventListener("click", function () { playOfflineDownloads(false); });
+  }
+  const btnOfflineShuffle = document.getElementById("btn-offline-shuffle");
+  if (btnOfflineShuffle) {
+    btnOfflineShuffle.addEventListener("click", function () { playOfflineDownloads(true); });
+  }
+
+  const btnMultiSelect = document.getElementById("btn-multi-select");
+  if (btnMultiSelect) {
+    btnMultiSelect.addEventListener("click", function () {
+      triggerHaptic("tick");
+      if (uiState.multiSelectMode) {
+        exitMultiSelectMode(true);
+      } else {
+        uiState.multiSelectMode = true;
+        uiState.selectedTrackIds.clear();
+        if (uiState.native) renderTracks(uiState.native);
+      }
+    });
+  }
+
+  const btnBulkCancel = document.getElementById("btn-bulk-cancel");
+  if (btnBulkCancel) {
+    btnBulkCancel.addEventListener("click", function () {
+      triggerHaptic("tick");
+      exitMultiSelectMode(true);
+    });
+  }
+
+  const btnBulkSelectAll = document.getElementById("btn-bulk-select-all");
+  if (btnBulkSelectAll) {
+    btnBulkSelectAll.addEventListener("click", function () {
+      triggerHaptic("tick");
+      const list = virtualTracksRef || [];
+      const allSelected = list.length > 0 && list.every(function (t) { return uiState.selectedTrackIds.has(t.id); });
+      uiState.selectedTrackIds.clear();
+      if (!allSelected) {
+        list.forEach(function (t) { uiState.selectedTrackIds.add(t.id); });
+      }
+      if (uiState.native) renderTracks(uiState.native);
+    });
+  }
+
+  const btnBulkRemPl = document.getElementById("btn-bulk-remove-playlist");
+  if (btnBulkRemPl) {
+    btnBulkRemPl.addEventListener("click", function () {
+      const ids = Array.from(uiState.selectedTrackIds);
+      if (!ids.length) return;
+      openModal("Xóa " + ids.length + " bài khỏi playlist?", function (body) {
+        const note = document.createElement("p");
+        note.className = "card-desc";
+        note.textContent = "Các bài hát đã chọn sẽ bị gỡ khỏi playlist hiện tại. File nhạc đã tải sẽ KHÔNG bị xóa khỏi mục Các nhạc đã tải.";
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "modal-action is-danger";
+        confirmBtn.id = "btn-confirm-bulk-action";
+        confirmBtn.textContent = "Xác nhận xóa khỏi playlist (" + ids.length + ")";
+        confirmBtn.addEventListener("click", function () {
+          closeModal();
+          if (bridge()) {
+            if (typeof bridge().removeTracksFromPlaylist === "function") {
+              bridge().removeTracksFromPlaylist(JSON.stringify(ids));
+            } else if (typeof bridge().removeTrackFromPlaylist === "function") {
+              ids.forEach(function (id) { bridge().removeTrackFromPlaylist(id); });
+            }
+          }
+          exitMultiSelectMode(true);
+        });
+        body.appendChild(note);
+        body.appendChild(confirmBtn);
+      });
+    });
+  }
+
+  const btnBulkRemCache = document.getElementById("btn-bulk-remove-cache");
+  if (btnBulkRemCache) {
+    btnBulkRemCache.addEventListener("click", function () {
+      const ids = Array.from(uiState.selectedTrackIds);
+      if (!ids.length) return;
+      openModal("Xóa file offline của " + ids.length + " bài?", function (body) {
+        const note = document.createElement("p");
+        note.className = "card-desc";
+        note.textContent = "File âm thanh offline của các bài đã chọn sẽ bị xóa khỏi bộ nhớ thiết bị. Danh sách bài trong playlist vẫn được giữ lại.";
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "modal-action is-danger";
+        confirmBtn.id = "btn-confirm-bulk-action";
+        confirmBtn.textContent = "Xác nhận xóa file offline (" + ids.length + ")";
+        confirmBtn.addEventListener("click", function () {
+          closeModal();
+          if (bridge()) {
+            if (typeof bridge().removeTracksCache === "function") {
+              bridge().removeTracksCache(JSON.stringify(ids));
+            } else if (typeof bridge().removeTrackCache === "function") {
+              ids.forEach(function (id) { bridge().removeTrackCache(id); });
+            }
+          }
+          exitMultiSelectMode(true);
+        });
+        body.appendChild(note);
+        body.appendChild(confirmBtn);
+      });
+    });
+  }
+
+  const btnBulkDelDl = document.getElementById("btn-bulk-delete-downloaded");
+  if (btnBulkDelDl) {
+    btnBulkDelDl.addEventListener("click", function () {
+      const selectedIds = Array.from(uiState.selectedTrackIds);
+      if (!selectedIds.length) return;
+      const trackById = new Map();
+      (virtualTracksRef || []).forEach(function (t) { trackById.set(t.id, t); });
+      const videoIds = [];
+      const seenVid = new Set();
+      selectedIds.forEach(function (id) {
+        const tr = trackById.get(id);
+        const vid = (tr && tr.videoId) || id;
+        if (vid && !seenVid.has(vid)) {
+          seenVid.add(vid);
+          videoIds.push(vid);
+        }
+      });
+      openModal("Xóa " + videoIds.length + " bài khỏi Các nhạc đã tải?", function (body) {
+        const note = document.createElement("p");
+        note.className = "card-desc";
+        note.textContent = "Xóa vĩnh viễn file nhạc offline khỏi bộ nhớ máy để giải phóng dung lượng. Các bài hát liên quan trong playlist sẽ chuyển sang trạng thái chờ tải.";
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "modal-action is-danger";
+        confirmBtn.id = "btn-confirm-bulk-action";
+        confirmBtn.textContent = "Xác nhận xóa nhạc đã tải (" + videoIds.length + ")";
+        confirmBtn.addEventListener("click", function () {
+          closeModal();
+          if (bridge()) {
+            if (typeof bridge().deleteDownloadedTracks === "function") {
+              bridge().deleteDownloadedTracks(JSON.stringify(videoIds));
+            } else if (typeof bridge().removeTrackCache === "function") {
+              selectedIds.forEach(function (id) { bridge().removeTrackCache(id); });
+            }
+          }
+          exitMultiSelectMode(true);
+        });
+        body.appendChild(note);
+        body.appendChild(confirmBtn);
+      });
+    });
+  }
 
   document.getElementById("track-search").addEventListener("input", function (e) {
     uiState.searchQuery = e.target.value;
@@ -2212,7 +2874,9 @@
     const s = uiState.native;
     if (!bridge() || !s) return;
     triggerHaptic("confirm");
-    if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
+    if (uiState.libraryFilter === "offline") {
+      playOfflineDownloads(false);
+    } else if (uiState.libraryFilter === "favorites" || uiState.libraryFilter === "history") {
       bridge().playCollection(uiState.libraryFilter, null, false);
     } else if (s.activePlaylistId) {
       bridge().playAll(s.activePlaylistId, false);
@@ -2297,8 +2961,23 @@
   document.getElementById("btn-ota-check").addEventListener("click", function () {
     if (bridge()) {
       bridge().checkAndApplyOta();
+      if (typeof bridge().checkNativeAppUpdate === "function") {
+        bridge().checkNativeAppUpdate();
+      }
     }
   });
+
+  const btnApkDownload = document.getElementById("btn-apk-download");
+  if (btnApkDownload) {
+    btnApkDownload.addEventListener("click", function () {
+      triggerHaptic("confirm");
+      if (bridge() && typeof bridge().downloadAndInstallNativeUpdate === "function") {
+        bridge().downloadAndInstallNativeUpdate();
+      } else {
+        showToast("Tính năng tự cập nhật APK yêu cầu phiên bản 3.5.0 trở lên.");
+      }
+    });
+  }
 
   document.getElementById("btn-backup-export").addEventListener("click", function () {
     const b = bridge();
@@ -2858,13 +3537,49 @@
       },
       ota: {
         manifestUrl: "https://congdjnhh.github.io/109-hz/manifest.json",
-        activeVersion: "2.3.0",
+        activeVersion: "3.5.0",
         availableVersion: null,
         availableNotes: "",
         isCustomBundleActive: false,
         isChecking: false,
-        lastStatus: "Đang dùng giao diện gốc 2.3.0"
-      }
+        lastStatus: "Đang dùng giao diện gốc 3.5.0"
+      },
+      launcherPreset: "default",
+      appUpdate: null,
+      downloadedTracks: [
+        {
+          id: "t1",
+          playlistId: "PLG5bpInXG8Sc",
+          videoId: "X_mlfWmepCA",
+          title: "Elegie",
+          artist: "MCK",
+          durationText: "3:24",
+          thumbnail: null,
+          codec: "opus",
+          bitrateKbps: 160,
+          cacheProgress: 100,
+          cacheState: "CACHED",
+          isFavorite: true,
+          lastPlayedAt: 1734250000000,
+          playCount: 4
+        },
+        {
+          id: "t2",
+          playlistId: "PLG5bpInXG8Sc",
+          videoId: "demo2",
+          title: "Chìm Sâu",
+          artist: "MCK ft. Trung Trần",
+          durationText: "2:36",
+          thumbnail: null,
+          codec: "opus",
+          bitrateKbps: 158,
+          cacheProgress: 100,
+          cacheState: "CACHED",
+          isFavorite: false,
+          lastPlayedAt: 1734240000000,
+          playCount: 2
+        }
+      ]
     });
   }
 })();

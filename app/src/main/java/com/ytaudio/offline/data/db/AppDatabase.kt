@@ -101,6 +101,20 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE videoId = :videoId LIMIT 1")
     suspend fun findAnyByVideoId(videoId: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE videoId = :videoId")
+    suspend fun getTracksByVideoId(videoId: String): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE cacheState = 'CACHED' ORDER BY sortOrder ASC")
+    suspend fun getAllCachedTracks(): List<TrackEntity>
+
+    @Query("DELETE FROM tracks WHERE playlistId = :playlistId AND videoId = :videoId")
+    suspend fun deleteByPlaylistAndVideoId(playlistId: String, videoId: String)
+
+    @Query(
+        "UPDATE tracks SET cacheState = 'PENDING', cacheProgress = 0, localAudioPath = NULL, localThumbPath = NULL, fileSizeBytes = 0, errorMessage = NULL WHERE videoId = :videoId"
+    )
+    suspend fun clearCacheByVideoId(videoId: String)
+
     @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY CASE WHEN cacheState = 'CACHED' THEN 0 ELSE 1 END, sortOrder ASC")
     suspend fun getAllFavoriteRows(): List<TrackEntity>
 

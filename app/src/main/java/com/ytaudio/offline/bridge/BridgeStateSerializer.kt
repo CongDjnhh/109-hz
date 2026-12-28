@@ -7,6 +7,7 @@ import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.AudioQualityPref
 import com.ytaudio.offline.data.network.ResolvedTrack
 import com.ytaudio.offline.data.network.YouTubeExtractor
+import com.ytaudio.offline.data.repository.MusicRepository
 import com.ytaudio.offline.ota.OtaState
 import com.ytaudio.offline.service.PlaybackSnapshot
 import com.ytaudio.offline.service.SyncStatus
@@ -136,10 +137,13 @@ internal class BridgeStateSerializer {
         sr: List<ResolvedTrack>,
         searching: Boolean,
         searchSuggestions: List<String> = emptyList(),
-        queueSnapshot: QueueSnapshot = QueueSnapshot(emptyList(), -1)
+        queueSnapshot: QueueSnapshot = QueueSnapshot(emptyList(), -1),
+        launcherPreset: String = "default",
+        appUpdateJson: JSONObject? = null
     ): String {
-        val activePlaylistId = selPlId?.takeIf { id -> playlists.any { it.id == id } }
-            ?: playlists.firstOrNull()?.id
+        val visiblePlaylists = playlists.filter { it.id != MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID }
+        val activePlaylistId = selPlId?.takeIf { id -> visiblePlaylists.any { it.id == id } }
+            ?: visiblePlaylists.firstOrNull()?.id
 
         val root = JSONObject()
         root.put("activePlaylistId", activePlaylistId ?: JSONObject.NULL)
@@ -147,9 +151,11 @@ internal class BridgeStateSerializer {
         root.put("toast", toast ?: JSONObject.NULL)
         root.put("audioQuality", quality.name)
         root.put("cacheBytes", cacheBytes)
+        root.put("launcherPreset", launcherPreset)
+        root.put("appUpdate", appUpdateJson ?: JSONObject.NULL)
 
         val plArr = JSONArray()
-        playlists.forEach { pl ->
+        visiblePlaylists.forEach { pl ->
             val plTracks = allTracks.filter { it.playlistId == pl.id }
             val cachedCount = plTracks.count { it.cacheState == CacheState.CACHED }
             val failedCount = plTracks.count { it.cacheState == CacheState.FAILED }
@@ -176,6 +182,18 @@ internal class BridgeStateSerializer {
             }
         }
         root.put("tracks", trArr)
+
+        val downloadedArr = JSONArray()
+        allTracks
+            .filter { it.cacheState == CacheState.CACHED }
+            .groupBy { it.videoId }
+            .map { (_, rows) ->
+                rows.firstOrNull { !it.localAudioPath.isNullOrBlank() && File(it.localAudioPath).let { f -> f.isFile && f.length() >= 1024L } }
+                    ?: rows.firstOrNull { !it.localAudioPath.isNullOrBlank() }
+                    ?: rows.first()
+            }
+            .forEach { tr -> downloadedArr.put(trackToJson(tr)) }
+        root.put("downloadedTracks", downloadedArr)
 
         val favArr = JSONArray()
         allTracks.filter { it.isFavorite }
@@ -289,7 +307,7 @@ internal class BridgeStateSerializer {
             JSONObject()
                 .put("totalPlays", totalPlays)
                 .put("totalMinutes", totalMinutes)
-                .put("cachedCount", uniqueTracks.count { it.cacheState == CacheState.CACHED })
+                .put("cachedCount", downloadedArr.length())
                 .put("totalUniqueTracks", uniqueTracks.size)
                 .put("favoriteCount", uniqueTracks.count { it.isFavorite })
                 .put("topArtists", topArtistsArr)

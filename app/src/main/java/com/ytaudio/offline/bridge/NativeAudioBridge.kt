@@ -17,12 +17,15 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytaudio.offline.App
 import com.ytaudio.offline.audio.SmartShuffleEngine
+import com.ytaudio.offline.branding.AppBrandingManager
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.AudioQualityPref
 import com.ytaudio.offline.data.network.ResolvedTrack
 import com.ytaudio.offline.data.network.YouTubeExtractor
+import com.ytaudio.offline.ota.ApkSelfUpdater
+import com.ytaudio.offline.ota.AppUpdateState
 import com.ytaudio.offline.ota.OtaState
 import com.ytaudio.offline.service.OfflineSyncService
 import com.ytaudio.offline.service.PlaybackService
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -53,12 +57,14 @@ class NativeAudioBridge(
     private val repo = app.repository
     private val effects = app.audioEffects
     private val ota = app.otaUpdater
+    private val apkUpdater = ApkSelfUpdater.getInstance(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val selectedPlaylistId = MutableStateFlow<String?>(null)
     private val isImporting = MutableStateFlow(false)
     private val toastMessage = MutableStateFlow<String?>(null)
     private val qualityPref = MutableStateFlow(repo.getQualityPref())
+    private val launcherPresetFlow = MutableStateFlow(AppBrandingManager.getActiveLauncherPreset(app))
     private val searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
     private val searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     private val isSearching = MutableStateFlow(false)
@@ -111,6 +117,9 @@ class NativeAudioBridge(
         scope.launch {
             ota.checkAvailableSilently()
         }
+        scope.launch {
+            apkUpdater.checkSilently()
+        }
     }
 
     private fun connectController() {
@@ -161,13 +170,16 @@ class NativeAudioBridge(
             val searchFlow = combine(searchResults, isSearching, searchSuggestions) { sr, searching, suggestions ->
                 Triple(sr, searching, suggestions)
             }
+            val updatesAndBrandingFlow = combine(ota.state, apkUpdater.state, launcherPresetFlow) { otaSt, apkSt, preset ->
+                Triple(otaSt, apkSt, preset)
+            }
             combine(
                 repo.observePlaylists(),
                 repo.observeAllTracks(),
                 selectedPlaylistId,
                 OfflineSyncService.syncState,
                 effects.state,
-                ota.state,
+                updatesAndBrandingFlow,
                 isImporting,
                 toastMessage,
                 qualityPref,
@@ -180,7 +192,11 @@ class NativeAudioBridge(
                 val selPlId = values[2] as String?
                 val sync = values[3] as SyncStatus
                 val dsp = values[4] as com.ytaudio.offline.audio.DspState
-                val otaState = values[5] as OtaState
+                @Suppress("UNCHECKED_CAST")
+                val updatesTriple = values[5] as Triple<OtaState, AppUpdateState, String>
+                val otaState = updatesTriple.first
+                val appUpdateState = updatesTriple.second
+                val launcherPreset = updatesTriple.third
                 val importing = values[6] as Boolean
                 val toast = values[7] as String?
                 val quality = values[8] as AudioQualityPref
@@ -209,7 +225,9 @@ class NativeAudioBridge(
                         sr = searchTriple.first,
                         searching = searchTriple.second,
                         searchSuggestions = searchTriple.third,
-                        queueSnapshot = queueSnapshot
+                        queueSnapshot = queueSnapshot,
+                        launcherPreset = launcherPreset,
+                        appUpdateJson = appUpdateState.toJson()
                     )
                 }
             }.collect { jsonStr ->
@@ -296,6 +314,8 @@ class NativeAudioBridge(
             val playback = PlaybackService.snapshot.value
             val dsp = effects.state.value
             val otaSt = ota.state.value
+            val appUpdateJson = apkUpdater.state.value.toJson()
+            val launcherPreset = launcherPresetFlow.value
             val imp = isImporting.value
             val toast = toastMessage.value
             val qual = qualityPref.value
@@ -318,7 +338,9 @@ class NativeAudioBridge(
                     sr = sr,
                     searching = searching,
                     searchSuggestions = suggestions,
-                    queueSnapshot = qSnap
+                    queueSnapshot = qSnap,
+                    launcherPreset = launcherPreset,
+                    appUpdateJson = appUpdateJson
                 )
             }
             pushStateToWeb(json)
@@ -1026,6 +1048,152 @@ class NativeAudioBridge(
             toastMessage.value = "Đã xóa bài khỏi playlist."
         }
     }
+
+    @JavascriptInterface
+    fun removeTracksFromPlaylist(trackIdsJson: String) {
+        val ids = parseStringListJson(trackIdsJson)
+        if (ids.isEmpty()) return
+        scope.launch {
+            val removed = repo.removeTracksFromPlaylist(ids)
+            if (removed > 0) {
+                haptic("confirm")
+                toastMessage.value = "Đã xóa $removed bài khỏi playlist (nhạc đã tải vẫn được giữ lại)."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun deleteDownloadedTracks(videoIdsJson: String) {
+        val videoIds = parseStringListJson(videoIdsJson)
+        if (videoIds.isEmpty()) return
+        scope.launch {
+            val removed = repo.deleteDownloadedTracks(videoIds)
+            if (removed > 0) {
+                haptic("confirm")
+                toastMessage.value = "Đã xóa $removed bài khỏi Các nhạc đã tải."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun removeTracksCache(trackIdsJson: String) {
+        val trackIds = parseStringListJson(trackIdsJson)
+        if (trackIds.isEmpty()) return
+        scope.launch {
+            val removed = repo.removeTracksCache(trackIds)
+            if (removed > 0) {
+                haptic("confirm")
+                toastMessage.value = "Đã xóa file offline của $removed bài hát."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun playDownloadedTracks(startTrackId: String?, shuffle: Boolean) {
+        val cleanStartId = startTrackId?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val downloaded = repo.getDownloadedTracks().filter { isPlayableLocalTrack(it) }
+            if (downloaded.isEmpty()) {
+                toastMessage.value = "Chưa có bài nhạc đã tải nào trong thiết bị."
+                return@launch
+            }
+            val startIdx = if (cleanStartId != null) {
+                val startVid = lastTracks.firstOrNull { it.id == cleanStartId }?.videoId
+                downloaded.indexOfFirst {
+                    it.id == cleanStartId ||
+                        it.videoId == cleanStartId ||
+                        (startVid != null && it.videoId == startVid)
+                }.coerceAtLeast(0)
+            } else if (shuffle) {
+                SmartShuffleEngine.pickRandomStartIndex(downloaded.size)
+            } else {
+                0
+            }
+
+            ctrl.setMediaItems(downloaded.map { buildLocalMediaItem(it) }, startIdx, 0L)
+            ctrl.prepare()
+            ctrl.play()
+            sendSessionCommand(
+                ctrl,
+                PlaybackService.CMD_APPLY_SMART_SHUFFLE,
+                Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, shuffle) }
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun setLauncherIconPreset(presetId: String) {
+        scope.launch {
+            val applied = AppBrandingManager.applyLauncherPreset(app, presetId)
+            if (applied) {
+                launcherPresetFlow.value = AppBrandingManager.getActiveLauncherPreset(app)
+                haptic("confirm")
+                toastMessage.value = "Đã đổi biểu tượng & tên ứng dụng ngoài màn hình chính."
+            } else {
+                toastMessage.value = "Phiên bản biểu tượng không hợp lệ."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun pinCustomHomeShortcut(name: String, imageDataUrl: String) {
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                AppBrandingManager.pinCustomHomeShortcut(context, name, imageDataUrl)
+            }
+            result.onSuccess { msg ->
+                haptic("confirm")
+                toastMessage.value = msg
+            }.onFailure { err ->
+                toastMessage.value = err.message ?: "Không thể ghim biểu tượng ra màn hình chính."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun checkNativeAppUpdate() {
+        scope.launch {
+            val result = apkUpdater.checkForUpdate(silent = false)
+            result.onSuccess { st ->
+                if (!st.availableVersion.isNullOrBlank()) {
+                    toastMessage.value = "Có phiên bản App mới v${st.availableVersion}."
+                }
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun downloadAndInstallNativeUpdate() {
+        scope.launch {
+            val result = apkUpdater.downloadAndInstall()
+            result.onSuccess { launched ->
+                val status = apkUpdater.state.value.status
+                if (status.isNotBlank() && !launched) {
+                    toastMessage.value = status
+                }
+            }.onFailure { err ->
+                toastMessage.value = err.message ?: apkUpdater.state.value.status.ifBlank {
+                    "Không thể cập nhật phiên bản App."
+                }
+            }
+        }
+    }
+
+    private fun parseStringListJson(rawJson: String): List<String> = runCatching {
+        val arr = JSONArray(rawJson)
+        val out = LinkedHashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val value = arr.optString(i).trim()
+            if (value.isNotEmpty()) out.add(value)
+        }
+        out.toList()
+    }.getOrDefault(emptyList())
 
     private fun buildLocalMediaItem(track: TrackEntity): MediaItem =
         PlaybackService.buildLocalMediaItem(track)

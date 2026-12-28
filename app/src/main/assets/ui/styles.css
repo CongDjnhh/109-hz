@@ -2041,3 +2041,400 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
   border-color: var(--line-gold);
   color: var(--text);
 }
+
+/* ===================== v3.5.0 OFFLINE LIBRARY, MULTI-SELECT, LAUNCHER STUDIO & APK UPDATE ===================== */
+
+.filter-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--chip-bg);
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-chip.is-active .filter-count-badge {
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--btn-fg);
+}
+
+.offline-library-header {
+  padding: 16px 17px;
+  border-radius: 20px;
+  background: linear-gradient(145deg, var(--surface-2) 0%, var(--surface) 100%);
+  border: 1px solid var(--line-gold);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.offline-lib-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.offline-lib-title {
+  margin: 3px 0 0;
+  font-size: 18px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+}
+
+.offline-lib-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.offline-lib-note {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--gold-soft);
+  border: 1px solid var(--line-gold);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.offline-lib-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.offline-lib-actions > button {
+  flex: 1;
+}
+
+.multi-select-toggle {
+  min-height: 42px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+.multi-select-toggle.is-active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+/* Multi-select checkboxes on track rows */
+.tr-select-check {
+  display: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.8px solid var(--text-3);
+  background: transparent;
+  color: var(--btn-fg);
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms var(--spring);
+}
+
+.tr-select-check svg {
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 120ms ease, transform 160ms var(--spring);
+}
+
+.track-list.is-multiselect .track-row {
+  grid-template-columns: 24px 48px 1fr auto;
+  cursor: pointer;
+}
+
+.track-list.is-multiselect .tr-select-check {
+  display: inline-flex;
+}
+
+.track-list.is-multiselect .tr-fav-btn,
+.track-list.is-multiselect .tr-more-btn {
+  display: none;
+}
+
+.track-row.is-selected {
+  background: linear-gradient(90deg, var(--gold-soft), var(--surface));
+  border-color: var(--gold);
+}
+
+.track-row.is-selected .tr-select-check {
+  background: var(--gold);
+  border-color: var(--gold);
+  transform: scale(1.06);
+}
+
+.track-row.is-selected .tr-select-check svg {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Sticky Floating Bulk Action Bar */
+.bulk-action-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--sab) + var(--nav-h) + 8px);
+  z-index: 38;
+  padding: 12px 13px;
+  border-radius: 18px;
+  background: var(--glass-bg);
+  border: 1px solid var(--gold);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bulk-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bulk-bar-head strong {
+  font-size: 13px;
+  color: var(--gold);
+}
+
+.bulk-bar-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bulk-bar-head-actions .pill-btn {
+  min-height: 32px;
+  padding: 4px 11px;
+  font-size: 11px;
+}
+
+.bulk-bar-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bulk-btn {
+  flex: 1;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 130ms var(--spring), opacity 150ms ease;
+}
+
+.bulk-btn:active {
+  transform: scale(0.97);
+}
+
+.bulk-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.bulk-btn.is-danger {
+  background: rgba(240, 113, 120, 0.16);
+  border-color: rgba(240, 113, 120, 0.45);
+  color: var(--err);
+}
+
+.bulk-btn.is-warn {
+  background: var(--gold-soft);
+  border-color: var(--line-gold);
+  color: var(--gold);
+}
+
+body.is-bulk-selecting .views-container {
+  padding-bottom: calc(var(--nav-h) + 150px);
+}
+
+body.is-bulk-selecting .mini-player {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Luxury Brand & Launcher Icon Studio */
+.brand-studio-scroll {
+  max-height: 68vh;
+  overflow-y: auto;
+  padding-right: 2px;
+  gap: 16px;
+}
+
+.brand-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px;
+  border-radius: 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.brand-section-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.brand-section-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.launcher-preset-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.launcher-preset-card {
+  display: grid;
+  grid-template-columns: 48px 1fr auto;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, transform 130ms var(--spring);
+}
+
+.launcher-preset-card:active {
+  transform: scale(0.98);
+}
+
+.launcher-preset-card.is-active {
+  border-color: var(--gold);
+  background: linear-gradient(135deg, var(--gold-soft), var(--surface));
+  box-shadow: 0 0 0 1px var(--gold);
+}
+
+.launcher-preset-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.launcher-preset-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.launcher-preset-meta strong {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.launcher-preset-meta span {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.launcher-active-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--gold);
+  color: var(--btn-fg);
+  white-space: nowrap;
+}
+
+.brand-icon-chip.is-active {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.brand-pin-btn {
+  border-color: var(--line-gold);
+  color: var(--gold);
+  background: var(--gold-soft);
+}
+
+/* Unified Auto-Update Card (UI OTA + Native APK) */
+.update-status-block {
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.update-block-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--titanium);
+}
+
+.apk-update-available {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.apk-release-notes {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.apk-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.apk-progress-wrap .progress-track {
+  flex: 1;
+}
+
+.apk-progress-label {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
