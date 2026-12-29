@@ -392,7 +392,7 @@
       showToast(s.toast);
     }
 
-    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.3";
+    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.4";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -2172,7 +2172,7 @@
 
       const banner = document.getElementById("ota-banner");
       if (banner) {
-        if (ota.availableVersion && ota.availableVersion !== ota.activeVersion) {
+        if (!uiState.otaBannerDismissed && ota.availableVersion && ota.availableVersion !== ota.activeVersion) {
           banner.hidden = false;
           document.getElementById("ota-banner-title").textContent = "Có bản cập nhật " + ota.availableVersion;
           document.getElementById("ota-banner-notes").textContent = ota.availableNotes || "Cập nhật giao diện trực tiếp không cần cài APK";
@@ -3057,18 +3057,43 @@
     }
   });
 
-  document.getElementById("btn-import-link").addEventListener("click", function () {
-    const val = document.getElementById("url-input").value.trim();
+  const urlInputEl = document.getElementById("url-input");
+  function submitImportLink() {
+    const val = urlInputEl ? urlInputEl.value.trim() : "";
     if (!val) {
       showToast("Vui lòng dán đường link YouTube trước.");
       return;
     }
+    if (urlInputEl) urlInputEl.blur();
     if (bridge()) {
       bridge().importLink(val);
-      document.getElementById("url-input").value = "";
-      switchTab("library");
+      if (urlInputEl) urlInputEl.value = "";
     }
-  });
+  }
+  if (urlInputEl) {
+    urlInputEl.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitImportLink();
+      }
+    });
+    urlInputEl.addEventListener("focus", function () {
+      setTimeout(function () {
+        urlInputEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 240);
+    });
+  }
+  document.getElementById("btn-import-link").addEventListener("click", submitImportLink);
+
+  const otaDismissBtn = document.getElementById("btn-ota-banner-dismiss");
+  if (otaDismissBtn) {
+    otaDismissBtn.addEventListener("click", function () {
+      uiState.otaBannerDismissed = true;
+      const b = document.getElementById("ota-banner");
+      if (b) b.hidden = true;
+      syncLayoutOffsets();
+    });
+  }
 
   document.querySelectorAll("[data-quality]").forEach(function (btn) {
     btn.addEventListener("click", function () {
