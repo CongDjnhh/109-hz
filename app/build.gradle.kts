@@ -14,7 +14,7 @@ android {
         applicationId = "com.ytaudio.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12 + (providers.gradleProperty("ciRunNumber").orNull?.toIntOrNull() ?: 0)
+        versionCode = 13 + (providers.gradleProperty("ciRunNumber").orNull?.toIntOrNull() ?: 0)
         versionName = appVersionName
         buildConfigField("String", "APP_VERSION", "\"$appVersionName\"")
 

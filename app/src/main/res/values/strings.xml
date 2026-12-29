@@ -4,4 +4,6 @@
     <string name="app_name_crimson">Velvet Audio</string>
     <string name="app_name_platinum">Monolith</string>
     <string name="app_name_cobalt">Nocturne</string>
+    <string name="widget_label">109 Hz · Trình phát Studio</string>
+    <string name="widget_description">Điều khiển phát nhạc, trộn bài và vòng lặp ngay trên màn hình chính mà không chạy ngầm tốn RAM.</string>
 </resources>

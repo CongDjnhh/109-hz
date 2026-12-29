@@ -8,7 +8,9 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -422,6 +424,29 @@ class PlaybackAndManifestRobolectricTest {
         out[offset + 1] = ((v ushr 8) and 0xFF).toByte()
         out[offset + 2] = ((v ushr 16) and 0xFF).toByte()
         out[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `lock screen media buttons expose shuffle and repeat and manifest registers widget provider`() {
+        val offButtons = PlaybackService.buildMediaButtonPreferences(false, Player.REPEAT_MODE_OFF)
+        assertEquals(2, offButtons.size)
+        assertEquals(PlaybackService.CMD_TOGGLE_SHUFFLE, offButtons[0].sessionCommand?.customAction)
+        assertEquals(CommandButton.ICON_SHUFFLE_OFF, offButtons[0].icon)
+        assertEquals(PlaybackService.CMD_CYCLE_REPEAT, offButtons[1].sessionCommand?.customAction)
+        assertEquals(CommandButton.ICON_REPEAT_OFF, offButtons[1].icon)
+
+        val activeButtons = PlaybackService.buildMediaButtonPreferences(true, Player.REPEAT_MODE_ONE)
+        assertEquals(CommandButton.ICON_SHUFFLE_ON, activeButtons[0].icon)
+        assertEquals(CommandButton.ICON_REPEAT_ONE, activeButtons[1].icon)
+
+        val context = ApplicationProvider.getApplicationContext<App>()
+        val receiverInfo = context.packageManager.getReceiverInfo(
+            ComponentName(context, com.ytaudio.offline.widget.MusicWidgetProvider::class.java),
+            PackageManager.GET_META_DATA
+        )
+        assertTrue(receiverInfo.exported)
+        assertNotNull(receiverInfo.metaData?.getInt("android.appwidget.provider"))
     }
 
     private fun shortLe(v: Int, out: ByteArray, offset: Int) {

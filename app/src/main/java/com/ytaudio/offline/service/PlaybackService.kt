@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -29,12 +30,14 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.ytaudio.offline.App
+import com.ytaudio.offline.R
 import com.ytaudio.offline.audio.SmartShuffleEngine
 import com.ytaudio.offline.audio.SmartTrackRef
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.OkHttpDownloader
 import com.ytaudio.offline.ui.MainActivity
+import com.ytaudio.offline.widget.MusicWidgetProvider
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.sin
@@ -173,6 +176,7 @@ class PlaybackService : MediaSessionService() {
                 controller: MediaSession.ControllerInfo
             ): MediaSession.ConnectionResult {
                 val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
                     .add(SessionCommand(CMD_APPLY_SMART_SHUFFLE, Bundle.EMPTY))
                     .add(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
                     .add(SessionCommand(CMD_SET_SPEED, Bundle.EMPTY))
@@ -183,6 +187,12 @@ class PlaybackService : MediaSessionService() {
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
+                    .setMediaButtonPreferences(
+                        buildMediaButtonPreferences(
+                            shuffleOn = player?.shuffleModeEnabled ?: false,
+                            repeatMode = player?.repeatMode ?: Player.REPEAT_MODE_ALL
+                        )
+                    )
                     .build()
             }
 
@@ -193,6 +203,7 @@ class PlaybackService : MediaSessionService() {
                 args: Bundle
             ): ListenableFuture<SessionResult> {
                 when (customCommand.customAction) {
+                    CMD_TOGGLE_SHUFFLE -> applySmartShuffle(!(player?.shuffleModeEnabled ?: false))
                     CMD_APPLY_SMART_SHUFFLE -> applySmartShuffle(args.getBoolean(ARG_ENABLED, false))
                     CMD_CYCLE_REPEAT -> cycleRepeatMode()
                     CMD_SET_SPEED -> setPlaybackSpeed(args.getFloat(ARG_SPEED, 1.0f))
@@ -224,10 +235,62 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, exo)
             .setSessionActivity(openAppIntent)
             .setCallback(callback)
+            .setMediaButtonPreferences(buildMediaButtonPreferences(savedShuffle, savedRepeat))
             .build()
 
         emitSnapshot()
+        syncExternalControls()
         restoreLastSessionIfEmpty()
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        val action = intent?.action ?: return result
+        when (action) {
+            MusicWidgetProvider.ACTION_PLAY_PAUSE -> handleWidgetPlayPause()
+            MusicWidgetProvider.ACTION_PREV -> {
+                val exo = player ?: return result
+                if (exo.hasPreviousMediaItem()) exo.seekToPreviousMediaItem() else exo.seekTo(0L)
+                if (!exo.isPlaying && exo.mediaItemCount > 0) exo.play()
+            }
+            MusicWidgetProvider.ACTION_NEXT -> {
+                val exo = player ?: return result
+                if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
+                if (!exo.isPlaying && exo.mediaItemCount > 0) exo.play()
+            }
+            MusicWidgetProvider.ACTION_SHUFFLE -> applySmartShuffle(!(player?.shuffleModeEnabled ?: false))
+            MusicWidgetProvider.ACTION_REPEAT -> cycleRepeatMode()
+        }
+        return result
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun handleWidgetPlayPause() {
+        val exo = player ?: return
+        if (exo.mediaItemCount > 0) {
+            if (exo.isPlaying) exo.pause() else exo.play()
+            return
+        }
+        serviceScope.launch {
+            val restored = loadSavedSessionItems()
+            if (restored != null && restored.mediaItems.isNotEmpty()) {
+                exo.setMediaItems(restored.mediaItems, restored.startIndex, restored.startPositionMs)
+                exo.prepare()
+                exo.play()
+                emitSnapshot()
+                syncExternalControls()
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun syncExternalControls() {
+        val exo = player
+        val shuffleOn = exo?.shuffleModeEnabled ?: prefs.getBoolean("smart_shuffle", false)
+        val repeatMode = exo?.repeatMode ?: prefs.getInt("repeat_mode", Player.REPEAT_MODE_ALL)
+        mediaSession?.setMediaButtonPreferences(buildMediaButtonPreferences(shuffleOn, repeatMode))
+        MusicWidgetProvider.updateAllWidgets(this, _snapshot.value)
     }
 
     @OptIn(UnstableApi::class)
@@ -311,6 +374,7 @@ class PlaybackService : MediaSessionService() {
                     saveLastPosition()
                 }
                 emitSnapshot()
+                syncExternalControls()
             }
 
             override fun onPositionDiscontinuity(
@@ -358,6 +422,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 emitSnapshot()
                 saveLastPosition()
+                syncExternalControls()
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -407,6 +472,7 @@ class PlaybackService : MediaSessionService() {
                 if (player !== exo) return
                 cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
                 emitSnapshot()
+                syncExternalControls()
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -415,6 +481,7 @@ class PlaybackService : MediaSessionService() {
                     cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
                 }
                 emitSnapshot()
+                syncExternalControls()
             }
         }
     }
@@ -628,6 +695,7 @@ class PlaybackService : MediaSessionService() {
             }
             emitSnapshot()
             saveLastPosition()
+            syncExternalControls()
         } finally {
             isCrossfadeHandingOff = false
         }
@@ -793,6 +861,17 @@ class PlaybackService : MediaSessionService() {
             .putString("last_playlist_id", playlistId)
             .putLong("last_position_ms", exo.currentPosition.coerceAtLeast(0L))
             .apply()
+        val thumbUrl = extras?.getString("thumb_url")
+        val thumbFile = thumbUrl?.takeIf { it.contains("/thumbs/") }?.let {
+            File(File(filesDir, "offline_thumbs"), it.substringAfterLast("/thumbs/").substringBefore('?'))
+        }?.takeIf { it.isFile }?.absolutePath
+        MusicWidgetProvider.persistMetadata(
+            context = this,
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            artist = item.mediaMetadata.artist?.toString().orEmpty(),
+            codecLabel = extras?.getString("codec_label").orEmpty(),
+            localThumbPath = thumbFile
+        )
     }
 
     fun emitSnapshot() {
@@ -837,6 +916,8 @@ class PlaybackService : MediaSessionService() {
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
         serviceScope.cancel()
+        _snapshot.value = _snapshot.value.copy(isPlaying = false)
+        MusicWidgetProvider.updateAllWidgets(this, _snapshot.value)
         val effects = (application as? App)?.audioEffects
         if (effects != null) {
             effects.onRecommendedVolumeScaleChanged = null
@@ -852,6 +933,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val CMD_TOGGLE_SHUFFLE = "com.ytaudio.offline.CMD_TOGGLE_SHUFFLE"
         const val CMD_APPLY_SMART_SHUFFLE = "com.ytaudio.offline.CMD_APPLY_SMART_SHUFFLE"
         const val CMD_CYCLE_REPEAT = "com.ytaudio.offline.CMD_CYCLE_REPEAT"
         const val CMD_SET_SPEED = "com.ytaudio.offline.CMD_SET_SPEED"
@@ -859,6 +941,47 @@ class PlaybackService : MediaSessionService() {
         const val CMD_SET_CROSSFADE = "com.ytaudio.offline.CMD_SET_CROSSFADE"
         const val CMD_EMIT_SNAPSHOT = "com.ytaudio.offline.CMD_EMIT_SNAPSHOT"
         const val CMD_RESTORE_SESSION = "com.ytaudio.offline.CMD_RESTORE_SESSION"
+
+        @OptIn(UnstableApi::class)
+        internal fun buildMediaButtonPreferences(
+            shuffleOn: Boolean,
+            repeatMode: Int
+        ): List<CommandButton> {
+            val shuffleButton = CommandButton.Builder(
+                if (shuffleOn) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
+            )
+                .setDisplayName(if (shuffleOn) "Tắt trộn bài" else "Trộn ngẫu nhiên")
+                .setSessionCommand(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .setCustomIconResId(if (shuffleOn) R.drawable.ic_ctrl_shuffle_on else R.drawable.ic_ctrl_shuffle_off)
+                .setSlots(CommandButton.SLOT_BACK_SECONDARY)
+                .build()
+
+            val (repeatIconConst, repeatIconRes, repeatLabel) = when (repeatMode) {
+                Player.REPEAT_MODE_ONE -> Triple(
+                    CommandButton.ICON_REPEAT_ONE,
+                    R.drawable.ic_ctrl_repeat_one,
+                    "Lặp 1 bài"
+                )
+                Player.REPEAT_MODE_ALL -> Triple(
+                    CommandButton.ICON_REPEAT_ALL,
+                    R.drawable.ic_ctrl_repeat_all,
+                    "Lặp tất cả"
+                )
+                else -> Triple(
+                    CommandButton.ICON_REPEAT_OFF,
+                    R.drawable.ic_ctrl_repeat_off,
+                    "Tắt lặp"
+                )
+            }
+            val repeatButton = CommandButton.Builder(repeatIconConst)
+                .setDisplayName(repeatLabel)
+                .setSessionCommand(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
+                .setCustomIconResId(repeatIconRes)
+                .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
+                .build()
+
+            return listOf(shuffleButton, repeatButton)
+        }
 
         const val ARG_ENABLED = "enabled"
         const val ARG_SPEED = "speed"
