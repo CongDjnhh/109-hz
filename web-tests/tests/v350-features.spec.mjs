@@ -236,7 +236,7 @@ async function installV350Bridge(page) {
       "requestState", "clearToast", "selectPlaylist", "importLink", "syncPlaylist",
       "pauseSync", "resumeSync", "deletePlaylist", "recacheTrack", "removeTrackCache",
       "removeTracksFromPlaylist", "deleteDownloadedTracks", "removeTracksCache",
-      "playDownloadedTracks", "setLauncherIconPreset", "pinCustomHomeShortcut",
+      "playDownloadedTracks", "confirmImportSelectedTracks", "cancelPendingImport",
       "checkNativeAppUpdate", "downloadAndInstallNativeUpdate",
       "playTrack", "playAll", "playNextInQueue", "togglePlayPause", "skipNext",
       "skipPrevious", "seekTo", "toggleSmartShuffle", "toggleFavorite", "toggleFavoriteOnline",
@@ -360,33 +360,46 @@ test("multi-select mode bulk-removes from playlist and bulk-deletes from 'Các n
   expect(errors).toEqual([]);
 });
 
-test("Brand & Launcher Icon Studio displays 5 Android presets, switches launcher preset, and pins custom shortcut", async ({ page }) => {
+test("Selective YouTube Playlist Import Picker lets user pick individual tracks or select all before downloading", async ({ page }) => {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
   await installV350Bridge(page);
   await page.goto(baseUrl);
-  await page.evaluate((s) => window.__onNativeState(s), buildV350State({ launcherPreset: "emerald" }));
+  await page.evaluate((s) => window.__onNativeState(s), buildV350State({
+    pendingImport: {
+      playlistId: "PL_TEST",
+      sourceUrl: "https://youtube.com/playlist?list=PL_TEST",
+      title: "Chill Mix 2026",
+      uploader: "109 Hz",
+      tracks: [
+        { videoId: "vidA", title: "Track A", artist: "Artist 1", durationText: "3:10", isCached: false },
+        { videoId: "vidB", title: "Track B", artist: "Artist 2", durationText: "4:05", isCached: true },
+        { videoId: "vidC", title: "Track C", artist: "Artist 3", durationText: "2:50", isCached: false }
+      ]
+    }
+  }));
 
-  await page.locator("#btn-logo-menu").click();
-  await page.getByRole("button", { name: /Tùy chỉnh Tên & Biểu tượng App/ }).click();
-  await expect(page.locator("#modal-backdrop")).toBeVisible();
+  await expect(page.locator("#pending-import-picker")).toBeVisible();
+  await expect(page.locator("#import-picker-count")).toContainText("3/3 bài");
 
-  const presetCards = page.locator("#launcher-preset-grid .launcher-preset-card");
-  await expect(presetCards).toHaveCount(5);
-  await expect(page.locator('.launcher-preset-card[data-launcher-preset="emerald"]')).toHaveClass(/is-active/);
+  // Uncheck Track B individually -> 2/3 selected
+  await page.locator('.import-picker-row[data-video-id="vidB"]').click();
+  await expect(page.locator("#import-picker-count")).toContainText("2/3 bài");
 
-  // Tap Cobalt ("Nocturne") launcher preset
-  await page.locator('.launcher-preset-card[data-launcher-preset="cobalt"]').click();
-  await expect(page.locator('.launcher-preset-card[data-launcher-preset="cobalt"]')).toHaveClass(/is-active/);
-
-  // Enter custom name and tap Pin Custom Home Shortcut
-  await page.locator("#brand-name-input").fill("Studio Riêng");
-  await page.locator("#btn-pin-home-shortcut").click();
+  // Toggle select-all -> back to 3/3, then unselect all -> 0/3, then select Track A and Track C
+  await page.locator("#btn-import-select-all").click();
+  await expect(page.locator("#import-picker-count")).toContainText("3/3 bài");
+  await page.locator("#btn-import-select-all").click();
+  await expect(page.locator("#import-picker-count")).toContainText("0/3 bài");
+  await page.locator('.import-picker-row[data-video-id="vidA"]').click();
+  await page.locator('.import-picker-row[data-video-id="vidC"]').click();
+  await page.locator("#btn-import-confirm").click();
 
   const calls = await page.evaluate(() => window.__bridgeCalls);
-  expect(calls.some((c) => c.method === "setLauncherIconPreset" && c.args[0] === "cobalt")).toBe(true);
-  expect(calls.some((c) => c.method === "pinCustomHomeShortcut" && c.args[0] === "Studio Riêng")).toBe(true);
+  const confirmCall = calls.find((c) => c.method === "confirmImportSelectedTracks");
+  expect(confirmCall).toBeTruthy();
+  expect(JSON.parse(confirmCall.args[0])).toEqual(["vidA", "vidC"]);
   expect(errors).toEqual([]);
 });
 

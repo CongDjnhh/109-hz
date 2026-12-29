@@ -57,6 +57,9 @@ class MusicRepository(
             .groupBy { it.videoId }
             .map { (_, rows) -> selectPreferredCachedRow(rows) }
 
+    suspend fun previewYouTubeLink(rawUrl: String): ResolvedPlaylist =
+        YouTubeExtractor.resolveUrl(rawUrl)
+
     suspend fun importYouTubeLink(rawUrl: String): PlaylistEntity {
         val resolved = YouTubeExtractor.resolveUrl(rawUrl)
         return importResolvedPlaylist(resolved)

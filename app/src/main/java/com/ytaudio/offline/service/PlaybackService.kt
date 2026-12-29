@@ -524,9 +524,12 @@ class PlaybackService : MediaSessionService() {
         if (enabled && exo.mediaItemCount > 1) {
             val refs = (0 until exo.mediaItemCount).map { idx ->
                 val item = exo.getMediaItemAt(idx)
+                val extras = item.mediaMetadata.extras
                 SmartTrackRef(
                     id = item.mediaId,
-                    artist = item.mediaMetadata.artist?.toString().orEmpty()
+                    artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                    lastPlayedAt = extras?.getLong("last_played_at", 0L) ?: 0L,
+                    playCount = extras?.getInt("play_count", 0) ?: 0
                 )
             }
             val order = SmartShuffleEngine.buildSmartShuffleOrder(refs, exo.currentMediaItemIndex)
@@ -1017,6 +1020,8 @@ class PlaybackService : MediaSessionService() {
                 putString("playlist_id", track.playlistId)
                 putString("thumb_url", thumbUrl)
                 putString("codec_label", codecLabel)
+                putLong("last_played_at", track.lastPlayedAt)
+                putInt("play_count", track.playCount)
             }
             return MediaItem.Builder()
                 .setMediaId(track.id)

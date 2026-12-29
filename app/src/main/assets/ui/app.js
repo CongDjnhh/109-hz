@@ -392,7 +392,7 @@
       showToast(s.toast);
     }
 
-    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.0";
+    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.3";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -408,13 +408,155 @@
     renderWrapped(s);
     renderCrossfade(s);
     renderOta(s);
+    renderPendingImportPicker(s);
     if (uiState.queueModalOpen && !modalBackdrop.hidden) {
       renderQueueBody(modalBody, s);
     }
-    if (uiState.brandModalOpen && !modalBackdrop.hidden) {
-      syncBrandLauncherPresetCards();
-    }
     syncLayoutOffsets();
+  }
+
+  let activePendingImportKey = "";
+
+  function renderPendingImportPicker(s) {
+    const pending = s && s.pendingImport;
+    if (!pending || !Array.isArray(pending.tracks) || !pending.tracks.length) {
+      activePendingImportKey = "";
+      return;
+    }
+    const key = String(pending.playlistId || pending.sourceUrl || pending.title || "") + "|" + pending.tracks.length;
+    if (key === activePendingImportKey && !modalBackdrop.hidden) return;
+    activePendingImportKey = key;
+
+    const selected = new Set(pending.tracks.map(function (t) { return t.videoId; }));
+
+    openModal("Chọn bài muốn tải · " + (pending.title || "Playlist"), function (body) {
+      const wrap = document.createElement("div");
+      wrap.className = "import-picker";
+      wrap.id = "pending-import-picker";
+
+      const topBar = document.createElement("div");
+      topBar.className = "import-picker-bar";
+
+      const selectAllBtn = document.createElement("button");
+      selectAllBtn.type = "button";
+      selectAllBtn.className = "import-select-all-btn";
+      selectAllBtn.id = "btn-import-select-all";
+
+      const countSpan = document.createElement("span");
+      countSpan.className = "import-picker-count";
+      countSpan.id = "import-picker-count";
+
+      topBar.appendChild(selectAllBtn);
+      topBar.appendChild(countSpan);
+
+      const listEl = document.createElement("div");
+      listEl.className = "import-picker-list";
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "import-picker-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn-ghost";
+      cancelBtn.id = "btn-import-cancel";
+      cancelBtn.textContent = "Hủy";
+      cancelBtn.addEventListener("click", function () {
+        activePendingImportKey = "";
+        closeModal();
+        if (bridge() && typeof bridge().cancelPendingImport === "function") {
+          bridge().cancelPendingImport();
+        }
+      });
+
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "btn-gold";
+      confirmBtn.id = "btn-import-confirm";
+      confirmBtn.addEventListener("click", function () {
+        if (!selected.size) {
+          showToast("Vui lòng chọn ít nhất 1 bài hát.");
+          return;
+        }
+        const ids = pending.tracks
+          .filter(function (t) { return selected.has(t.videoId); })
+          .map(function (t) { return t.videoId; });
+        activePendingImportKey = "";
+        closeModal();
+        triggerHaptic("confirm");
+        if (bridge() && typeof bridge().confirmImportSelectedTracks === "function") {
+          bridge().confirmImportSelectedTracks(JSON.stringify(ids));
+        }
+      });
+
+      actionsRow.appendChild(cancelBtn);
+      actionsRow.appendChild(confirmBtn);
+
+      function syncPickerUi() {
+        const allChecked = selected.size === pending.tracks.length;
+        selectAllBtn.innerHTML =
+          '<span class="import-chk' + (allChecked ? " is-checked" : "") + '">' + (allChecked ? "✓" : "") + "</span>" +
+          "<span>" + (allChecked ? "Bỏ chọn tất cả" : "Chọn tất cả") + "</span>";
+        countSpan.textContent = selected.size + "/" + pending.tracks.length + " bài";
+        confirmBtn.textContent = "Tải " + selected.size + " bài đã chọn";
+        confirmBtn.disabled = selected.size === 0;
+        listEl.querySelectorAll(".import-picker-row").forEach(function (row) {
+          const isSel = selected.has(row.dataset.videoId);
+          row.classList.toggle("is-selected", isSel);
+          const chk = row.querySelector(".import-chk");
+          if (chk) {
+            chk.classList.toggle("is-checked", isSel);
+            chk.textContent = isSel ? "✓" : "";
+          }
+        });
+      }
+
+      selectAllBtn.addEventListener("click", function () {
+        triggerHaptic("tick");
+        if (selected.size === pending.tracks.length) {
+          selected.clear();
+        } else {
+          pending.tracks.forEach(function (t) { selected.add(t.videoId); });
+        }
+        syncPickerUi();
+      });
+
+      pending.tracks.forEach(function (tr) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "import-picker-row";
+        row.dataset.videoId = tr.videoId;
+
+        const chk = document.createElement("span");
+        chk.className = "import-chk";
+
+        const meta = document.createElement("div");
+        meta.className = "import-picker-meta";
+        const titleEl = document.createElement("div");
+        titleEl.className = "import-picker-title";
+        titleEl.textContent = tr.title || "Không rõ tên bài";
+        const subEl = document.createElement("div");
+        subEl.className = "import-picker-sub";
+        subEl.textContent = (tr.artist || "YouTube") + (tr.durationText ? " · " + tr.durationText : "") + (tr.isCached ? " · Đã có offline" : "");
+        meta.appendChild(titleEl);
+        meta.appendChild(subEl);
+
+        row.appendChild(chk);
+        row.appendChild(meta);
+        row.addEventListener("click", function () {
+          triggerHaptic("tick");
+          if (selected.has(tr.videoId)) selected.delete(tr.videoId);
+          else selected.add(tr.videoId);
+          syncPickerUi();
+        });
+        listEl.appendChild(row);
+      });
+
+      wrap.appendChild(topBar);
+      wrap.appendChild(listEl);
+      wrap.appendChild(actionsRow);
+      body.appendChild(wrap);
+      syncPickerUi();
+    });
   }
 
   window.__onLibrary = function (libState) {
@@ -2219,10 +2361,6 @@
             }
           },
           {
-            label: "✨ Tùy chỉnh Tên & Biểu tượng App",
-            fn: function () { openBrandCustomizeModal(); }
-          },
-          {
             label: "🎨 Chọn Giao diện Màu (15 Theme)",
             fn: function () { openThemeModal(); }
           },
@@ -2671,8 +2809,6 @@
       syncBrandLauncherPresetCards();
     }, { isBrand: true });
   }
-
-  applyCustomBrand();
 
   try {
     applyTheme(localStorage.getItem("109hz_theme") || "obsidian-gold", false);

@@ -153,14 +153,4 @@ test("removes YouTube share card, shows expanded search suggestions, and support
 
   const qMove = await page.evaluate(() => window.__calls.find((c) => c.method === "moveQueueItem"));
   expect(qMove).toEqual({ method: "moveQueueItem", args: [2, 0] });
-
-  // 5) Customizing App name & icon updates header and persists in localStorage
-  await page.locator("#btn-modal-close").click();
-  await page.locator("#btn-close-np").click();
-  await page.locator("#btn-logo-menu").click();
-  await page.getByRole("button", { name: /Tùy chỉnh Tên & Biểu tượng App/ }).click();
-  await page.locator("#brand-name-input").fill("Dinh Studio");
-  await page.locator('.brand-icon-chip[data-icon-id="vinyl"]').click();
-  await page.locator("#btn-save-brand").click();
-  await expect(page.locator(".app-title")).toContainText("Dinh Studio");
 });

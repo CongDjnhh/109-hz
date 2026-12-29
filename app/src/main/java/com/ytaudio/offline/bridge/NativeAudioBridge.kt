@@ -17,11 +17,11 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytaudio.offline.App
 import com.ytaudio.offline.audio.SmartShuffleEngine
-import com.ytaudio.offline.branding.AppBrandingManager
 import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.AudioQualityPref
+import com.ytaudio.offline.data.network.ResolvedPlaylist
 import com.ytaudio.offline.data.network.ResolvedTrack
 import com.ytaudio.offline.data.network.YouTubeExtractor
 import com.ytaudio.offline.ota.ApkSelfUpdater
@@ -64,7 +64,7 @@ class NativeAudioBridge(
     private val isImporting = MutableStateFlow(false)
     private val toastMessage = MutableStateFlow<String?>(null)
     private val qualityPref = MutableStateFlow(repo.getQualityPref())
-    private val launcherPresetFlow = MutableStateFlow(AppBrandingManager.getActiveLauncherPreset(app))
+    private val pendingImportFlow = MutableStateFlow<ResolvedPlaylist?>(null)
     private val searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
     private val searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     private val isSearching = MutableStateFlow(false)
@@ -170,8 +170,8 @@ class NativeAudioBridge(
             val searchFlow = combine(searchResults, isSearching, searchSuggestions) { sr, searching, suggestions ->
                 Triple(sr, searching, suggestions)
             }
-            val updatesAndBrandingFlow = combine(ota.state, apkUpdater.state, launcherPresetFlow) { otaSt, apkSt, preset ->
-                Triple(otaSt, apkSt, preset)
+            val updatesAndImportFlow = combine(ota.state, apkUpdater.state, pendingImportFlow) { otaSt, apkSt, pending ->
+                Triple(otaSt, apkSt, pending)
             }
             combine(
                 repo.observePlaylists(),
@@ -179,7 +179,7 @@ class NativeAudioBridge(
                 selectedPlaylistId,
                 OfflineSyncService.syncState,
                 effects.state,
-                updatesAndBrandingFlow,
+                updatesAndImportFlow,
                 isImporting,
                 toastMessage,
                 qualityPref,
@@ -193,10 +193,10 @@ class NativeAudioBridge(
                 val sync = values[3] as SyncStatus
                 val dsp = values[4] as com.ytaudio.offline.audio.DspState
                 @Suppress("UNCHECKED_CAST")
-                val updatesTriple = values[5] as Triple<OtaState, AppUpdateState, String>
+                val updatesTriple = values[5] as Triple<OtaState, AppUpdateState, ResolvedPlaylist?>
                 val otaState = updatesTriple.first
                 val appUpdateState = updatesTriple.second
-                val launcherPreset = updatesTriple.third
+                val pendingImport = updatesTriple.third
                 val importing = values[6] as Boolean
                 val toast = values[7] as String?
                 val quality = values[8] as AudioQualityPref
@@ -226,8 +226,8 @@ class NativeAudioBridge(
                         searching = searchTriple.second,
                         searchSuggestions = searchTriple.third,
                         queueSnapshot = queueSnapshot,
-                        launcherPreset = launcherPreset,
-                        appUpdateJson = appUpdateState.toJson()
+                        appUpdateJson = appUpdateState.toJson(),
+                        pendingImport = pendingImport
                     )
                 }
             }.collect { jsonStr ->
@@ -315,7 +315,7 @@ class NativeAudioBridge(
             val dsp = effects.state.value
             val otaSt = ota.state.value
             val appUpdateJson = apkUpdater.state.value.toJson()
-            val launcherPreset = launcherPresetFlow.value
+            val pendingImport = pendingImportFlow.value
             val imp = isImporting.value
             val toast = toastMessage.value
             val qual = qualityPref.value
@@ -339,8 +339,8 @@ class NativeAudioBridge(
                     searching = searching,
                     searchSuggestions = suggestions,
                     queueSnapshot = qSnap,
-                    launcherPreset = launcherPreset,
-                    appUpdateJson = appUpdateJson
+                    appUpdateJson = appUpdateJson,
+                    pendingImport = pendingImport
                 )
             }
             pushStateToWeb(json)
@@ -369,16 +369,57 @@ class NativeAudioBridge(
             isImporting.value = true
             toastMessage.value = "Đang đọc danh sách phát từ YouTube..."
             runCatching {
-                repo.importYouTubeLink(url)
-            }.onSuccess { playlist ->
-                selectedPlaylistId.value = playlist.id
-                OfflineSyncService.startSync(app, playlist.id)
-                toastMessage.value = "Đã thêm \"${playlist.title}\" (${playlist.trackCount} bài) và bắt đầu lưu offline."
+                repo.previewYouTubeLink(url)
+            }.onSuccess { resolved ->
+                if (resolved.tracks.size <= 1) {
+                    val playlist = repo.importResolvedPlaylist(resolved)
+                    selectedPlaylistId.value = playlist.id
+                    OfflineSyncService.startSync(app, playlist.id)
+                    toastMessage.value = "Đã thêm \"${playlist.title}\" (${playlist.trackCount} bài) và bắt đầu lưu offline."
+                } else {
+                    pendingImportFlow.value = resolved
+                    toastMessage.value = "Tìm thấy ${resolved.tracks.size} bài trong \"${resolved.title}\". Hãy chọn bài muốn tải."
+                }
             }.onFailure { err ->
                 toastMessage.value = "Lỗi: ${err.message ?: "Không đọc được link"}"
             }
             isImporting.value = false
         }
+    }
+
+    @JavascriptInterface
+    fun confirmImportSelectedTracks(videoIdsJson: String) {
+        val pending = pendingImportFlow.value ?: return
+        val selectedIds = parseStringListJson(videoIdsJson).toSet()
+        if (selectedIds.isEmpty()) {
+            toastMessage.value = "Vui lòng chọn ít nhất 1 bài hát để tải."
+            return
+        }
+        val filteredTracks = pending.tracks.filter { it.videoId in selectedIds }
+        if (filteredTracks.isEmpty()) {
+            toastMessage.value = "Không có bài hát hợp lệ được chọn."
+            return
+        }
+        onRequestNotificationPermission()
+        scope.launch {
+            isImporting.value = true
+            pendingImportFlow.value = null
+            runCatching {
+                repo.importResolvedPlaylist(pending.copy(tracks = filteredTracks))
+            }.onSuccess { playlist ->
+                selectedPlaylistId.value = playlist.id
+                OfflineSyncService.startSync(app, playlist.id)
+                toastMessage.value = "Đã thêm ${filteredTracks.size} bài vào \"${playlist.title}\" và bắt đầu lưu offline."
+            }.onFailure { err ->
+                toastMessage.value = "Lỗi nhập danh sách: ${err.message ?: "Không xác định"}"
+            }
+            isImporting.value = false
+        }
+    }
+
+    @JavascriptInterface
+    fun cancelPendingImport() {
+        pendingImportFlow.value = null
     }
 
     @JavascriptInterface
@@ -1124,35 +1165,6 @@ class NativeAudioBridge(
                 PlaybackService.CMD_APPLY_SMART_SHUFFLE,
                 Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, shuffle) }
             )
-        }
-    }
-
-    @JavascriptInterface
-    fun setLauncherIconPreset(presetId: String) {
-        scope.launch {
-            val applied = AppBrandingManager.applyLauncherPreset(app, presetId)
-            if (applied) {
-                launcherPresetFlow.value = AppBrandingManager.getActiveLauncherPreset(app)
-                haptic("confirm")
-                toastMessage.value = "Đã đổi biểu tượng & tên ứng dụng ngoài màn hình chính."
-            } else {
-                toastMessage.value = "Phiên bản biểu tượng không hợp lệ."
-            }
-        }
-    }
-
-    @JavascriptInterface
-    fun pinCustomHomeShortcut(name: String, imageDataUrl: String) {
-        scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                AppBrandingManager.pinCustomHomeShortcut(context, name, imageDataUrl)
-            }
-            result.onSuccess { msg ->
-                haptic("confirm")
-                toastMessage.value = msg
-            }.onFailure { err ->
-                toastMessage.value = err.message ?: "Không thể ghim biểu tượng ra màn hình chính."
-            }
         }
     }
 

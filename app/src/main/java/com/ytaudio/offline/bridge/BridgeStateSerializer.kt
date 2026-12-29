@@ -5,6 +5,7 @@ import com.ytaudio.offline.data.model.CacheState
 import com.ytaudio.offline.data.model.PlaylistEntity
 import com.ytaudio.offline.data.model.TrackEntity
 import com.ytaudio.offline.data.network.AudioQualityPref
+import com.ytaudio.offline.data.network.ResolvedPlaylist
 import com.ytaudio.offline.data.network.ResolvedTrack
 import com.ytaudio.offline.data.network.YouTubeExtractor
 import com.ytaudio.offline.data.repository.MusicRepository
@@ -139,7 +140,8 @@ internal class BridgeStateSerializer {
         searchSuggestions: List<String> = emptyList(),
         queueSnapshot: QueueSnapshot = QueueSnapshot(emptyList(), -1),
         launcherPreset: String = "default",
-        appUpdateJson: JSONObject? = null
+        appUpdateJson: JSONObject? = null,
+        pendingImport: ResolvedPlaylist? = null
     ): String {
         val visiblePlaylists = playlists.filter { it.id != MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID }
         val activePlaylistId = selPlId?.takeIf { id -> visiblePlaylists.any { it.id == id } }
@@ -153,6 +155,36 @@ internal class BridgeStateSerializer {
         root.put("cacheBytes", cacheBytes)
         root.put("launcherPreset", launcherPreset)
         root.put("appUpdate", appUpdateJson ?: JSONObject.NULL)
+        if (pendingImport != null) {
+            val cachedVideoIds = allTracks
+                .filter { it.cacheState == CacheState.CACHED }
+                .mapTo(mutableSetOf()) { it.videoId }
+            val itemsArr = JSONArray()
+            pendingImport.tracks.forEach { tr ->
+                itemsArr.put(
+                    JSONObject()
+                        .put("videoId", tr.videoId)
+                        .put("title", tr.title)
+                        .put("artist", tr.artist)
+                        .put("durationSec", tr.durationSec)
+                        .put("durationText", YouTubeExtractor.formatDuration(tr.durationSec))
+                        .put("thumbnail", tr.thumbnailUrl ?: JSONObject.NULL)
+                        .put("isCached", tr.videoId in cachedVideoIds)
+                )
+            }
+            root.put(
+                "pendingImport",
+                JSONObject()
+                    .put("playlistId", pendingImport.playlistId)
+                    .put("sourceUrl", pendingImport.sourceUrl)
+                    .put("title", pendingImport.title)
+                    .put("uploader", pendingImport.uploader)
+                    .put("thumbnail", pendingImport.thumbnailUrl ?: JSONObject.NULL)
+                    .put("tracks", itemsArr)
+            )
+        } else {
+            root.put("pendingImport", JSONObject.NULL)
+        }
 
         val plArr = JSONArray()
         visiblePlaylists.forEach { pl ->

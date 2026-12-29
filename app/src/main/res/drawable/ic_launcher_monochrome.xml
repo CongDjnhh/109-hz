@@ -5,31 +5,19 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Orbital resonance arc -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:pathData="M71.68,36.32 A25,25 0,1 1,47.53 29.85" />
-
-    <!-- Sculpted asymmetric tuning-fork prism -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M43.2,35.2 L48.4,31.2 L48.4,57.2 C48.4,60.8 50.8,63.2 54.0,63.2 C57.2,63.2 59.6,60.8 59.6,57.2 L59.6,41.6 L64.8,37.6 L64.8,57.2 C64.8,63.8 60.4,68.4 54.0,68.4 C47.6,68.4 43.2,63.8 43.2,57.2 Z" />
-
-    <!-- Chiseled stem -->
+        android:pathData="M34,47a3,3 0,0 1,6 0v14a3,3 0,0 1,-6 0z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M51.3,66.8 L56.7,66.8 L56.7,73.2 L54.0,76.8 L51.3,73.2 Z" />
-
-    <!-- Central acoustic prism -->
+        android:pathData="M42.5,39a3,3 0,0 1,6 0v30a3,3 0,0 1,-6 0z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54.0,43.0 L56.8,50.8 L54.0,58.6 L51.2,50.8 Z" />
-
-    <!-- Harmonic jewel -->
+        android:pathData="M51,33a3,3 0,0 1,6 0v42a3,3 0,0 1,-6 0z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M62.4,28.8 L66.2,32.6 L62.4,36.4 L58.6,32.6 Z" />
+        android:pathData="M59.5,41a3,3 0,0 1,6 0v26a3,3 0,0 1,-6 0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M68,48a3,3 0,0 1,6 0v12a3,3 0,0 1,-6 0z" />
 </vector>

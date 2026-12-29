@@ -1,152 +1,144 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_bg_obsidian"
-    android:orientation="vertical"
-    android:paddingLeft="14dp"
-    android:paddingTop="12dp"
-    android:paddingRight="14dp"
-    android:paddingBottom="10dp">
+    android:background="@drawable/widget_bg_obsidian">
 
-    <!-- Top Row: Artwork + Track Metadata + 109 Hz Badge -->
-    <LinearLayout
-        android:id="@+id/widget_header_area"
+    <!-- Full-bleed blurred album artwork backdrop (color-matched dynamic glass) -->
+    <ImageView
+        android:id="@+id/widget_backdrop"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+
+    <!-- Translucent dark glass scrim for crisp legibility on any cover art -->
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:src="@drawable/widget_scrim_overlay" />
+
+    <!-- Clean Editorial Horizontal Layout -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:paddingLeft="14dp"
+        android:paddingTop="12dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="12dp">
 
         <ImageView
             android:id="@+id/widget_artwork"
-            android:layout_width="54dp"
-            android:layout_height="54dp"
+            android:layout_width="78dp"
+            android:layout_height="78dp"
             android:background="@drawable/widget_art_bg"
             android:contentDescription="@string/app_name"
-            android:padding="2dp"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_launcher_foreground" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginStart="14dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <LinearLayout
+                android:id="@+id/widget_header_area"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/widget_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="109 Hz"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_artist"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Chạm để mở nhạc ngoại tuyến"
+                    android:textColor="#C2FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="10dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/widget_brand_pill"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/widget_pill_bg"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:paddingLeft="7dp"
-                    android:paddingTop="2dp"
-                    android:paddingRight="7dp"
-                    android:paddingBottom="2dp"
-                    android:text="109 Hz · OFFLINE"
-                    android:textColor="#FFDFB785"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
+                <ImageButton
+                    android:id="@+id/widget_btn_shuffle"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Trộn ngẫu nhiên"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ctrl_shuffle_off" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_prev"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Bài trước"
+                    android:padding="8dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ctrl_prev" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_play_pause"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@drawable/widget_play_btn_bg"
+                    android:contentDescription="Phát hoặc tạm dừng"
+                    android:padding="10dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ctrl_play" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_next"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Bài tiếp theo"
+                    android:padding="8dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ctrl_next" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_repeat"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Vòng lặp"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ctrl_repeat_all" />
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/widget_title"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="109 Hz Studio"
-                android:textColor="#FFF5F5F7"
-                android:textSize="14.5sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/widget_artist"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Chạm để phát nhạc ngoại tuyến"
-                android:textColor="#FFA3A7B3"
-                android:textSize="11.5sp" />
         </LinearLayout>
     </LinearLayout>
-
-    <!-- Bottom Row: 5 Studio Controls (Shuffle | Prev | Play/Pause | Next | Repeat) -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginTop="6dp"
-        android:gravity="center"
-        android:orientation="horizontal">
-
-        <ImageButton
-            android:id="@+id/widget_btn_shuffle"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:contentDescription="Trộn ngẫu nhiên"
-            android:padding="9dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_ctrl_shuffle_off" />
-
-        <ImageButton
-            android:id="@+id/widget_btn_prev"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:contentDescription="Bài trước"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_ctrl_prev" />
-
-        <ImageButton
-            android:id="@+id/widget_btn_play_pause"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/widget_play_btn_bg"
-            android:contentDescription="Phát hoặc tạm dừng"
-            android:padding="10dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_ctrl_play" />
-
-        <ImageButton
-            android:id="@+id/widget_btn_next"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:contentDescription="Bài tiếp theo"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_ctrl_next" />
-
-        <ImageButton
-            android:id="@+id/widget_btn_repeat"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:contentDescription="Vòng lặp"
-            android:padding="9dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_ctrl_repeat_all" />
-    </LinearLayout>
-</LinearLayout>
+</FrameLayout>
