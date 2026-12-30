@@ -236,7 +236,7 @@ async function installV350Bridge(page) {
       "requestState", "clearToast", "selectPlaylist", "importLink", "syncPlaylist",
       "pauseSync", "resumeSync", "deletePlaylist", "recacheTrack", "removeTrackCache",
       "removeTracksFromPlaylist", "deleteDownloadedTracks", "removeTracksCache",
-      "playDownloadedTracks", "confirmImportSelectedTracks", "cancelPendingImport",
+      "playDownloadedTracks", "confirmImportSelectedTracks", "cancelPendingImport", "playPendingPlaylistOnline",
       "checkNativeAppUpdate", "downloadAndInstallNativeUpdate",
       "playTrack", "playAll", "playNextInQueue", "togglePlayPause", "skipNext",
       "skipPrevious", "seekTo", "toggleSmartShuffle", "toggleFavorite", "toggleFavoriteOnline",
@@ -400,6 +400,24 @@ test("Selective YouTube Playlist Import Picker lets user pick individual tracks 
   const confirmCall = calls.find((c) => c.method === "confirmImportSelectedTracks");
   expect(confirmCall).toBeTruthy();
   expect(JSON.parse(confirmCall.args[0])).toEqual(["vidA", "vidC"]);
+
+  // Re-open picker and verify "Nghe Online cả danh sách (không tải)" triggers playPendingPlaylistOnline
+  await page.evaluate((s) => window.__onNativeState(s), buildV350State({
+    pendingImport: {
+      playlistId: "PLG5bpInXG8Sc",
+      sourceUrl: "https://youtube.com/playlist?list=PLG5bpInXG8Sc&si=B3VXuvC5vumSWE6B",
+      title: "\"HVL\" - MCK",
+      uploader: "MCK",
+      tracks: [
+        { videoId: "vidA", title: "Track A", artist: "MCK", durationText: "3:10", isCached: false },
+        { videoId: "vidB", title: "Track B", artist: "MCK", durationText: "4:05", isCached: false }
+      ]
+    }
+  }));
+  await expect(page.locator("#btn-import-play-online")).toBeVisible();
+  await page.locator("#btn-import-play-online").click();
+  const callsAfterOnline = await page.evaluate(() => window.__bridgeCalls);
+  expect(callsAfterOnline.some((c) => c.method === "playPendingPlaylistOnline")).toBe(true);
   expect(errors).toEqual([]);
 });
 

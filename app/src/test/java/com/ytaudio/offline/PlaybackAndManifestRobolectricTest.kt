@@ -449,6 +449,75 @@ class PlaybackAndManifestRobolectricTest {
         assertNotNull(receiverInfo.metaData?.getInt("android.appwidget.provider"))
     }
 
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `applySmartShuffle while playing reorders upcoming queue immediately and restores on disable`() {
+        val context = ApplicationProvider.getApplicationContext<App>()
+        Shadows.shadowOf(context).grantPermissions(Manifest.permission.WAKE_LOCK)
+
+        val url = "https://youtube.com/playlist?list=PLG5bpInXG8Sc&si=B3VXuvC5vumSWE6B"
+        assertTrue(com.ytaudio.offline.data.network.YouTubeExtractor.isSupportedYouTubeUrl(url))
+        assertTrue(com.ytaudio.offline.data.network.YouTubeExtractor.isPlaylistUrl(url))
+        assertEquals("PLG5bpInXG8Sc", com.ytaudio.offline.data.network.YouTubeExtractor.extractPlaylistId(url))
+
+        val controller = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = controller.get()
+        try {
+            val wavFile = writeMinimalValidWav(tempFolder.newFile("shuffle_test.wav"))
+            val items = (0 until 8).map { i ->
+                MediaItem.Builder()
+                    .setMediaId("track-$i")
+                    .setUri(android.net.Uri.fromFile(wavFile))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle("Song $i")
+                            .setArtist("Artist ${i % 4}")
+                            .build()
+                    )
+                    .build()
+            }
+            @Suppress("VisibleForTests")
+            val session = service.onGetSession(
+                MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                    context.packageName,
+                    1000,
+                    1000,
+                    1,
+                    1,
+                    true,
+                    android.os.Bundle.EMPTY
+                )
+            )!!
+            val player = session.player
+            player.setMediaItems(items, 2, 0L)
+            player.prepare()
+            player.play()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("track-2", player.currentMediaItem?.mediaId)
+
+            service.applySmartShuffle(true)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(player.shuffleModeEnabled)
+            assertEquals("Playing track must stay active without interruption", "track-2", player.currentMediaItem?.mediaId)
+            assertEquals(8, player.mediaItemCount)
+            assertEquals(0, player.currentMediaItemIndex)
+            assertEquals(1, player.nextMediaItemIndex)
+
+            service.applySmartShuffle(false)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse(player.shuffleModeEnabled)
+            assertEquals("track-2", player.currentMediaItem?.mediaId)
+            assertEquals(2, player.currentMediaItemIndex)
+            val restoredIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            assertEquals((0 until 8).map { "track-$it" }, restoredIds)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     private fun shortLe(v: Int, out: ByteArray, offset: Int) {
         out[offset] = (v and 0xFF).toByte()
         out[offset + 1] = ((v ushr 8) and 0xFF).toByte()

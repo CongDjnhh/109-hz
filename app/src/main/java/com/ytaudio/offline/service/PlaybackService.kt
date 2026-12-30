@@ -96,6 +96,7 @@ class PlaybackService : MediaSessionService() {
     private var lastHandedOffMediaId: String? = null
     private var isCrossfadeHandingOff: Boolean = false
     private var isActivelyCrossfading: Boolean = false
+    private var unshuffledQueueItems: List<MediaItem>? = null
     private var playbackAudioAttributes: AudioAttributes? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndOfTrack: Boolean = false
@@ -520,10 +521,15 @@ class PlaybackService : MediaSessionService() {
     fun applySmartShuffle(enabled: Boolean) {
         val exo = player ?: return
         prefs.edit().putBoolean("smart_shuffle", enabled).apply()
-        exo.shuffleModeEnabled = enabled
-        if (enabled && exo.mediaItemCount > 1) {
-            val refs = (0 until exo.mediaItemCount).map { idx ->
-                val item = exo.getMediaItemAt(idx)
+        val curIdx = exo.currentMediaItemIndex
+        val count = exo.mediaItemCount
+
+        if (enabled && count > 1 && curIdx in 0 until count) {
+            val items = (0 until count).map { exo.getMediaItemAt(it) }
+            if (unshuffledQueueItems == null || unshuffledQueueItems?.size != items.size) {
+                unshuffledQueueItems = items
+            }
+            val refs = items.map { item ->
                 val extras = item.mediaMetadata.extras
                 SmartTrackRef(
                     id = item.mediaId,
@@ -532,10 +538,56 @@ class PlaybackService : MediaSessionService() {
                     playCount = extras?.getInt("play_count", 0) ?: 0
                 )
             }
-            val order = SmartShuffleEngine.buildSmartShuffleOrder(refs, exo.currentMediaItemIndex)
-            exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, System.currentTimeMillis()))
+            val order = SmartShuffleEngine.buildSmartShuffleOrder(refs, curIdx)
+            val upcoming = order.drop(1).map { items[it] }
+
+            cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+            isCrossfadeHandingOff = true
+            try {
+                if (curIdx + 1 < exo.mediaItemCount) {
+                    exo.removeMediaItems(curIdx + 1, exo.mediaItemCount)
+                }
+                if (curIdx > 0) {
+                    exo.removeMediaItems(0, curIdx)
+                }
+                exo.addMediaItems(upcoming)
+                exo.shuffleModeEnabled = true
+                // Identity shuffle order so ExoPlayer follows our physically reordered smart-shuffled queue
+                exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(IntArray(exo.mediaItemCount) { it }, 0L))
+            } finally {
+                isCrossfadeHandingOff = false
+            }
+        } else if (!enabled) {
+            val savedOriginal = unshuffledQueueItems
+            unshuffledQueueItems = null
+            exo.shuffleModeEnabled = false
+            if (savedOriginal != null && savedOriginal.size > 1 && curIdx in 0 until count) {
+                val curMediaId = exo.currentMediaItem?.mediaId
+                val origPos = savedOriginal.indexOfFirst { it.mediaId == curMediaId }
+                if (origPos >= 0) {
+                    val before = savedOriginal.subList(0, origPos)
+                    val after = savedOriginal.subList(origPos + 1, savedOriginal.size)
+                    cancelCrossfade(restorePrimaryVolume = sleepTimerJob == null)
+                    isCrossfadeHandingOff = true
+                    try {
+                        if (curIdx + 1 < exo.mediaItemCount) {
+                            exo.removeMediaItems(curIdx + 1, exo.mediaItemCount)
+                        }
+                        if (curIdx > 0) {
+                            exo.removeMediaItems(0, curIdx)
+                        }
+                        if (before.isNotEmpty()) exo.addMediaItems(0, before)
+                        if (after.isNotEmpty()) exo.addMediaItems(after)
+                    } finally {
+                        isCrossfadeHandingOff = false
+                    }
+                }
+            }
+        } else {
+            exo.shuffleModeEnabled = enabled
         }
         emitSnapshot()
+        syncExternalControls()
     }
 
     fun setPlaybackSpeed(speed: Float) {

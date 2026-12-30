@@ -423,6 +423,64 @@ class NativeAudioBridge(
     }
 
     @JavascriptInterface
+    fun playPendingPlaylistOnline(startVideoId: String?) {
+        val pending = pendingImportFlow.value ?: return
+        if (pending.tracks.isEmpty()) return
+        pendingImportFlow.value = null
+        pendingPlayJob?.cancel()
+        pendingPlayJob = scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val startIdx = if (!startVideoId.isNullOrBlank()) {
+                pending.tracks.indexOfFirst { it.videoId == startVideoId }.coerceAtLeast(0)
+            } else {
+                0
+            }
+            val orderedTracks = pending.tracks.drop(startIdx) + pending.tracks.take(startIdx)
+            val first = orderedTracks.first()
+            toastMessage.value = "Đang phát online \"${pending.title}\" (không tải về máy)..."
+            val firstItem = resolveOnlineOrCachedMediaItem(first)
+            if (firstItem == null) {
+                toastMessage.value = "Không thể phát bài \"${first.title}\"."
+                return@launch
+            }
+            ctrl.setMediaItem(firstItem)
+            ctrl.prepare()
+            ctrl.play()
+
+            // Lazily resolve & queue remaining tracks online (up to 40 tracks) without writing offline files
+            val rest = orderedTracks.drop(1).take(39)
+            for (tr in rest) {
+                val item = resolveOnlineOrCachedMediaItem(tr) ?: continue
+                ctrl.addMediaItem(item)
+            }
+            pushCurrentState()
+        }
+    }
+
+    private suspend fun resolveOnlineOrCachedMediaItem(tr: ResolvedTrack): MediaItem? {
+        val cached = lastTracks.firstOrNull { it.videoId == tr.videoId && isPlayableLocalTrack(it) }
+        if (cached != null) return buildLocalMediaItem(cached)
+        return runCatching {
+            val stream = YouTubeExtractor.fetchBestAudioStream(tr.url, repo.getQualityPref())
+            val tempTrack = TrackEntity(
+                id = "online_${tr.videoId}",
+                playlistId = "online_playlist",
+                videoId = tr.videoId,
+                sourceUrl = tr.url,
+                title = tr.title,
+                artist = tr.artist,
+                durationSec = tr.durationSec,
+                thumbnailUrl = tr.thumbnailUrl ?: "https://i.ytimg.com/vi/${tr.videoId}/hqdefault.jpg"
+            )
+            buildStreamMediaItem(tempTrack, stream.streamUrl, "${stream.codecInfo} · ${stream.bitrateKbps} KBPS")
+        }.getOrNull()
+    }
+
+    @JavascriptInterface
     fun syncPlaylist(playlistId: String) {
         onRequestNotificationPermission()
         OfflineSyncService.startSync(app, playlistId)
@@ -625,6 +683,8 @@ class NativeAudioBridge(
                 PlaybackService.CMD_APPLY_SMART_SHUFFLE,
                 Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, next) }
             )
+            kotlinx.coroutines.delay(80L)
+            pushCurrentState()
         }
     }
 

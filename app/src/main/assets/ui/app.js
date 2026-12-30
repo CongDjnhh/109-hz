@@ -392,7 +392,7 @@
       showToast(s.toast);
     }
 
-    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.4";
+    const ver = (s.ota && s.ota.activeVersion) ? s.ota.activeVersion : "3.5.5";
     document.getElementById("ui-version-badge").textContent = ver;
     document.getElementById("settings-version-pill").textContent = ver;
     document.getElementById("library-storage-meta").textContent = i18nT("storage_prefix", { size: formatBytes(s.cacheBytes) });
@@ -551,6 +551,23 @@
         listEl.appendChild(row);
       });
 
+      const onlinePlayBtn = document.createElement("button");
+      onlinePlayBtn.type = "button";
+      onlinePlayBtn.className = "btn-surface btn-full";
+      onlinePlayBtn.id = "btn-import-play-online";
+      onlinePlayBtn.textContent = "▶ Nghe Online cả danh sách (không tải)";
+      onlinePlayBtn.addEventListener("click", function () {
+        activePendingImportKey = "";
+        closeModal();
+        triggerHaptic("confirm");
+        if (bridge() && typeof bridge().playPendingPlaylistOnline === "function") {
+          bridge().playPendingPlaylistOnline("");
+        } else {
+          showToast("Cập nhật bản App mới nhất để nghe online cả playlist.");
+        }
+      });
+
+      wrap.appendChild(onlinePlayBtn);
       wrap.appendChild(topBar);
       wrap.appendChild(listEl);
       wrap.appendChild(actionsRow);
@@ -3241,7 +3258,7 @@
     }
   });
 
-  function renderQueueBody(body, s) {
+  function renderQueueBody(body, s, opts) {
     body.innerHTML = "";
     const queue = (s && s.queue) ? s.queue : [];
     if (!queue.length) {
@@ -3319,6 +3336,15 @@
 
     body.appendChild(listWrap);
 
+    if (opts && opts.scrollToCurrent) {
+      requestAnimationFrame(function () {
+        const activeRow = listWrap.querySelector(".queue-row.is-current");
+        if (activeRow && typeof activeRow.scrollIntoView === "function") {
+          activeRow.scrollIntoView({ behavior: "auto", block: "center" });
+        }
+      });
+    }
+
     if (queue.length > 1) {
       const clearBtn = document.createElement("button");
       clearBtn.type = "button";
@@ -3333,12 +3359,12 @@
 
   document.getElementById("btn-np-queue").addEventListener("click", function () {
     openModal("Hàng đợi phát", function (body) {
-      renderQueueBody(body, uiState.native);
+      renderQueueBody(body, uiState.native, { scrollToCurrent: true });
     }, { isQueue: true });
   });
   document.getElementById("btn-np-queue-inline").addEventListener("click", function () {
     openModal("Hàng đợi phát", function (body) {
-      renderQueueBody(body, uiState.native);
+      renderQueueBody(body, uiState.native, { scrollToCurrent: true });
     }, { isQueue: true });
   });
 
