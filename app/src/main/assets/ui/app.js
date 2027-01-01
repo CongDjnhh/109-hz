@@ -303,10 +303,21 @@
     modalBackdrop.hidden = true;
   }
 
+  let suppressNextModalClick = false;
+  window.addEventListener("pointerdown", function () {
+    suppressNextModalClick = false;
+  }, true);
+
   document.getElementById("btn-modal-close").addEventListener("click", closeModal);
   modalBackdrop.addEventListener("click", function (e) {
+    if (suppressNextModalClick) {
+      suppressNextModalClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target === modalBackdrop) closeModal();
-  });
+  }, true);
 
   // Now Playing open/close + Android Back hook
   const npSheet = document.getElementById("now-playing-sheet");
@@ -543,10 +554,24 @@
         row.appendChild(chk);
         row.appendChild(meta);
         row.addEventListener("click", function () {
+          if (Date.now() - lastDragEndedAt < 350) return;
           triggerHaptic("tick");
           if (selected.has(tr.videoId)) selected.delete(tr.videoId);
           else selected.add(tr.videoId);
           syncPickerUi();
+        });
+        attachLongPressMenu(row, function () {
+          if (bridge() && typeof bridge().addOnlineTrackToQueue === "function") {
+            bridge().addOnlineTrackToQueue(
+              tr.videoId,
+              tr.title || "Không rõ tên bài",
+              tr.artist || "YouTube",
+              Number(tr.durationSec || 0),
+              tr.thumbnail || ""
+            );
+          } else {
+            showToast("Cập nhật phiên bản App mới nhất để thêm bài vào hàng đợi.");
+          }
         });
         listEl.appendChild(row);
       });
@@ -700,8 +725,12 @@
         card.appendChild(h);
         card.appendChild(sub);
         card.addEventListener("click", function () {
+          if (Date.now() - lastDragEndedAt < 350) return;
           triggerHaptic("tick");
           if (bridge()) bridge().playCollection("history", tr.id, false);
+        });
+        attachLongPressMenu(card, function () {
+          openTrackMenu(tr);
         });
         recentRail.appendChild(card);
       });
@@ -1023,6 +1052,55 @@
     }
   }
 
+  function attachLongPressMenu(el, onLongPress) {
+    if (!el || el._longPressMenuAttached) return;
+    el._longPressMenuAttached = true;
+
+    const HOLD_MS = 450;
+    const CANCEL_MOVE_PX = 14;
+    let timer = null;
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+
+    function cancel() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      activePointerId = null;
+    }
+
+    el.addEventListener("pointerdown", function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (e.target.closest(".tr-fav-btn, .tr-more-btn, .icon-circle-btn, .queue-icon-btn, input, textarea, select")) return;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      timer = setTimeout(function () {
+        timer = null;
+        activePointerId = null;
+        lastDragEndedAt = Date.now();
+        suppressNextModalClick = true;
+        triggerHaptic("confirm");
+        onLongPress();
+      }, HOLD_MS);
+    });
+
+    el.addEventListener("pointermove", function (e) {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      if (Math.abs(e.clientX - startX) > CANCEL_MOVE_PX || Math.abs(e.clientY - startY) > CANCEL_MOVE_PX) {
+        cancel();
+      }
+    });
+
+    el.addEventListener("pointerup", cancel);
+    el.addEventListener("pointercancel", cancel);
+    el.addEventListener("contextmenu", function (e) {
+      e.preventDefault();
+    });
+  }
+
   function attachLongPressDragSort(container, opts) {
     if (!container || container._dragSortAttached) return;
     container._dragSortAttached = true;
@@ -1031,14 +1109,23 @@
     const getIndex = opts.getIndex;
     const isEnabled = opts.isEnabled || function () { return true; };
     const onReorder = opts.onReorder;
+    const handleOnly = Boolean(opts.handleOnly);
+    const onLongPress = typeof opts.onLongPress === "function" ? opts.onLongPress : null;
+    const isLongPressEnabled = typeof opts.isLongPressEnabled === "function"
+      ? opts.isLongPressEnabled
+      : function () { return Boolean(onLongPress); };
     const LONG_PRESS_MS = 260;
+    const HOLD_MENU_EXTRA_MS = 240;
+    const LONG_PRESS_ONLY_MS = 400;
     const CANCEL_MOVE_PX = 16;
 
     let timer = null;
+    let holdMenuTimer = null;
     let activePointerId = null;
     let startX = 0;
     let startY = 0;
     let dragging = false;
+    let hasMovedDuringDrag = false;
     let draggedEl = null;
     let fromIdx = -1;
     let targetIdx = -1;
@@ -1055,13 +1142,21 @@
         clearTimeout(timer);
         timer = null;
       }
+      if (holdMenuTimer) {
+        clearTimeout(holdMenuTimer);
+        holdMenuTimer = null;
+      }
       clearDropClasses();
       if (draggedEl) {
+        if (activePointerId !== null) {
+          try { draggedEl.releasePointerCapture(activePointerId); } catch (err) {}
+        }
         draggedEl.classList.remove("is-dragging");
         draggedEl.style.transform = "";
       }
       container.classList.remove("drag-active-list");
       dragging = false;
+      hasMovedDuringDrag = false;
       draggedEl = null;
       activePointerId = null;
       fromIdx = -1;
@@ -1106,12 +1201,17 @@
 
     container.addEventListener("pointerdown", function (e) {
       if (e.button !== undefined && e.button !== 0) return;
-      if (!isEnabled()) return;
       if (e.target.closest(".tr-fav-btn, .tr-more-btn, .queue-icon-btn, input, textarea, select")) return;
       const row = e.target.closest(itemSelector);
       if (!row || !container.contains(row)) return;
-      const idx = getIndex(row);
-      if (idx < 0) return;
+
+      const onHandle = Boolean(e.target.closest(".drag-handle"));
+      const dragAllowed = isEnabled() && (!handleOnly || onHandle);
+      const menuAllowed = Boolean(onLongPress && isLongPressEnabled() && !onHandle);
+      if (!dragAllowed && !menuAllowed) return;
+
+      const idx = dragAllowed ? getIndex(row) : -1;
+      if (dragAllowed && idx < 0 && !menuAllowed) return;
 
       activePointerId = e.pointerId;
       startX = e.clientX;
@@ -1119,8 +1219,21 @@
       fromIdx = idx;
       targetIdx = idx;
       draggedEl = row;
+      hasMovedDuringDrag = false;
 
-      const onHandle = Boolean(e.target.closest(".drag-handle"));
+      if (!dragAllowed || idx < 0) {
+        timer = setTimeout(function () {
+          const targetRow = draggedEl;
+          cleanup();
+          if (targetRow && onLongPress) {
+            lastDragEndedAt = Date.now();
+            suppressNextModalClick = true;
+            triggerHaptic("confirm");
+            onLongPress(targetRow);
+          }
+        }, LONG_PRESS_ONLY_MS);
+        return;
+      }
 
       function startDrag() {
         if (!draggedEl || activePointerId === null) return;
@@ -1129,6 +1242,17 @@
         container.classList.add("drag-active-list");
         triggerHaptic("confirm");
         try { draggedEl.setPointerCapture(activePointerId); } catch (err) {}
+        // Holding still past drag threshold opens options menu instead of forcing a no-op drag
+        if (menuAllowed && !onHandle) {
+          holdMenuTimer = setTimeout(function () {
+            if (!dragging || hasMovedDuringDrag || !draggedEl) return;
+            const targetRow = draggedEl;
+            cleanup();
+            lastDragEndedAt = Date.now();
+            suppressNextModalClick = true;
+            onLongPress(targetRow);
+          }, HOLD_MENU_EXTRA_MS);
+        }
       }
 
       if (onHandle) {
@@ -1153,6 +1277,13 @@
         }
         return;
       }
+      if (!hasMovedDuringDrag && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+        hasMovedDuringDrag = true;
+        if (holdMenuTimer) {
+          clearTimeout(holdMenuTimer);
+          holdMenuTimer = null;
+        }
+      }
       e.preventDefault();
       if (draggedEl) {
         draggedEl.style.transform = "translateY(" + dy + "px) scale(1.02)";
@@ -1163,6 +1294,8 @@
     function finishPointer(e) {
       if (activePointerId === null || (e && e.pointerId !== activePointerId)) return;
       const wasDragging = dragging;
+      const moved = hasMovedDuringDrag;
+      const targetRow = draggedEl;
       const finalFrom = fromIdx;
       const finalTo = targetIdx;
       cleanup();
@@ -1171,6 +1304,8 @@
         if (finalFrom >= 0 && finalTo >= 0 && finalFrom !== finalTo) {
           triggerHaptic("confirm");
           onReorder(finalFrom, finalTo);
+        } else if (!moved && targetRow && onLongPress && isLongPressEnabled()) {
+          onLongPress(targetRow);
         }
       }
     }
@@ -1178,7 +1313,7 @@
     container.addEventListener("pointerup", finishPointer);
     container.addEventListener("pointercancel", function () { cleanup(); });
     container.addEventListener("contextmenu", function (e) {
-      if (dragging) e.preventDefault();
+      if (dragging || timer || Date.now() - lastDragEndedAt < 600) e.preventDefault();
     });
   }
 
@@ -1207,6 +1342,7 @@
       thumb.className = "search-thumb";
       setSafeImage(thumb, item.thumbnail);
       const playNow = function () {
+        if (Date.now() - lastDragEndedAt < 350) return;
         triggerHaptic("tick");
         if (bridge()) {
           bridge().playOnlineSearchResult(
@@ -1284,7 +1420,67 @@
       row.appendChild(thumb);
       row.appendChild(meta);
       row.appendChild(acts);
+      attachLongPressMenu(row, function () {
+        openOnlineTrackMenu(item);
+      });
       listEl.appendChild(row);
+    });
+  }
+
+  function openOnlineTrackMenu(item) {
+    openModal(item.title, function (body) {
+      const addAction = function (label, cls, fn) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "modal-action" + (cls ? " " + cls : "");
+        b.textContent = label;
+        b.addEventListener("click", function () {
+          closeModal();
+          fn();
+        });
+        body.appendChild(b);
+      };
+
+      addAction("Phát ngay", "", function () {
+        if (bridge()) {
+          bridge().playOnlineSearchResult(
+            item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || ""
+          );
+        }
+      });
+      addAction("Thêm bài hát vào hàng đợi", "", function () {
+        if (!bridge()) return;
+        if (typeof bridge().addOnlineTrackToQueue === "function") {
+          bridge().addOnlineTrackToQueue(
+            item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || ""
+          );
+        } else {
+          showToast("Cập nhật phiên bản App mới nhất để thêm bài vào hàng đợi.");
+        }
+      });
+      addAction("Tải lưu Offline", "", function () {
+        if (bridge()) {
+          bridge().saveOnlineTrack(
+            item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || "", "", true
+          );
+        }
+      });
+      addAction("Thêm vào Playlist...", "", function () {
+        openChoosePlaylistModal(item.title, function (plId) {
+          if (bridge()) {
+            bridge().saveOnlineTrack(
+              item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || "", plId, true
+            );
+          }
+        });
+      });
+      addAction(item.isFavorite ? "Bỏ yêu thích" : "Thêm vào Yêu thích", "", function () {
+        if (bridge()) {
+          bridge().toggleFavoriteOnline(
+            item.videoId, item.title, item.artist, Number(item.durationSec || 0), item.thumbnail || ""
+          );
+        }
+      });
     });
   }
 
@@ -1766,6 +1962,11 @@
 
     if (!existingRow || !row._els) {
       row.innerHTML = "";
+      const dragHandle = document.createElement("span");
+      dragHandle.className = "drag-handle";
+      dragHandle.setAttribute("aria-label", "Kéo để đổi thứ tự");
+      dragHandle.textContent = "≡";
+
       const check = document.createElement("span");
       check.className = "tr-select-check";
       check.setAttribute("aria-hidden", "true");
@@ -1807,13 +2008,14 @@
         if (row._trackData) openTrackMenu(row._trackData);
       });
 
+      row.appendChild(dragHandle);
       row.appendChild(check);
       row.appendChild(thumb);
       row.appendChild(info);
       row.appendChild(status);
       row.appendChild(favBtn);
       row.appendChild(more);
-      row._els = { check: check, thumb: thumb, title: t, sub: sub, status: status, favBtn: favBtn, more: more };
+      row._els = { dragHandle: dragHandle, check: check, thumb: thumb, title: t, sub: sub, status: status, favBtn: favBtn, more: more };
 
       row.addEventListener("click", function () {
         if (Date.now() - lastDragEndedAt < 350) return;
@@ -1939,9 +2141,11 @@
     if (dragHintEl) {
       dragHintEl.hidden = !canReorderPlaylist;
     }
+    listEl.classList.toggle("can-reorder", canReorderPlaylist);
 
     attachLongPressDragSort(listEl, {
       itemSelector: ".track-row",
+      handleOnly: true,
       getIndex: function (row) {
         const val = Number(row.dataset.trackIndex);
         return Number.isInteger(val) ? val : -1;
@@ -1956,6 +2160,12 @@
           !uiState.searchQuery &&
           virtualTracksRef.length > 1
         );
+      },
+      isLongPressEnabled: function () {
+        return !uiState.multiSelectMode;
+      },
+      onLongPress: function (row) {
+        if (row && row._trackData) openTrackMenu(row._trackData);
       },
       onReorder: function (fromIdx, toIdx) {
         const cur = uiState.native;
@@ -2033,6 +2243,16 @@
           bridge().playDownloadedTracks(tr.id, false);
         } else {
           bridge().playTrack(tr.id, tr.playlistId);
+        }
+      });
+      addAction("Thêm bài hát vào hàng đợi", "", function () {
+        if (!bridge()) return;
+        if (typeof bridge().addToQueue === "function") {
+          bridge().addToQueue(tr.id);
+        } else if (tr.cacheState === "CACHED" && typeof bridge().playNextInQueue === "function") {
+          bridge().playNextInQueue(tr.id);
+        } else {
+          showToast("Cập nhật phiên bản App mới nhất để thêm bài vào hàng đợi.");
         }
       });
       if (tr.cacheState === "CACHED") {
@@ -2187,16 +2407,38 @@
       const resetBtn = document.getElementById("btn-ota-reset");
       if (resetBtn) resetBtn.hidden = !ota.isCustomBundleActive;
 
-      const banner = document.getElementById("ota-banner");
-      if (banner) {
-        if (!uiState.otaBannerDismissed && ota.availableVersion && ota.availableVersion !== ota.activeVersion) {
-          banner.hidden = false;
-          document.getElementById("ota-banner-title").textContent = "Có bản cập nhật " + ota.availableVersion;
-          document.getElementById("ota-banner-notes").textContent = ota.availableNotes || "Cập nhật giao diện trực tiếp không cần cài APK";
-        } else {
-          banner.hidden = true;
+    const banner = document.getElementById("ota-banner");
+    if (banner) {
+      const hasApkUpdate = Boolean(appUp && appUp.availableVersion);
+      const hasOtaUpdate = Boolean(ota && ota.availableVersion && ota.availableVersion !== ota.activeVersion);
+      const applyBtn = document.getElementById("btn-ota-banner-apply");
+      if (!uiState.otaBannerDismissed && hasApkUpdate) {
+        banner.hidden = false;
+        banner.dataset.updateMode = "apk";
+        const pct = Math.min(100, Math.max(0, Math.round(Number(appUp.downloadProgress || 0))));
+        const downloading = Boolean(appUp.isDownloading);
+        document.getElementById("ota-banner-title").textContent = "Có bản App mới v" + appUp.availableVersion;
+        document.getElementById("ota-banner-notes").textContent = downloading
+          ? "Đang tải bản cập nhật App (" + pct + "%)..."
+          : "Chạm để cập nhật trực tiếp trong App (gồm tính năng mới)";
+        if (applyBtn) {
+          applyBtn.disabled = downloading;
+          applyBtn.textContent = downloading ? pct + "%" : "Cập nhật ngay";
         }
+      } else if (!uiState.otaBannerDismissed && hasOtaUpdate) {
+        banner.hidden = false;
+        banner.dataset.updateMode = "ota";
+        document.getElementById("ota-banner-title").textContent = "Có bản cập nhật " + ota.availableVersion;
+        document.getElementById("ota-banner-notes").textContent = ota.availableNotes || "Cập nhật giao diện trực tiếp không cần cài APK";
+        if (applyBtn) {
+          applyBtn.disabled = false;
+          applyBtn.textContent = "Cập nhật ngay";
+        }
+      } else {
+        banner.hidden = true;
+        banner.dataset.updateMode = "";
       }
+    }
     }
 
     const apkStatusEl = document.getElementById("apk-status-text");
@@ -3180,7 +3422,11 @@
   });
 
   document.getElementById("btn-ota-banner-apply").addEventListener("click", function () {
-    if (bridge()) {
+    if (!bridge()) return;
+    const banner = document.getElementById("ota-banner");
+    if (banner && banner.dataset.updateMode === "apk" && typeof bridge().downloadAndInstallNativeUpdate === "function") {
+      bridge().downloadAndInstallNativeUpdate();
+    } else {
       bridge().checkAndApplyOta();
     }
   });

@@ -616,9 +616,123 @@ class NativeAudioBridge(
                 return@launch
             }
             val insertPos = (ctrl.currentMediaItemIndex + 1).coerceAtMost(ctrl.mediaItemCount)
-            ctrl.addMediaItem(insertPos, buildLocalMediaItem(tr))
+            ctrl.addMediaItem(insertPos, tagAsUserQueued(buildLocalMediaItem(tr)))
+            if (ctrl.playbackState == Player.STATE_IDLE) {
+                ctrl.prepare()
+            }
+            if (ctrl.shuffleModeEnabled) {
+                sendSessionCommand(ctrl, PlaybackService.CMD_SYNC_IDENTITY_SHUFFLE)
+            }
+            pushCurrentState()
             toastMessage.value = "Đã thêm \"${tr.title}\" vào phát tiếp theo."
         }
+    }
+
+    @JavascriptInterface
+    fun addToQueue(trackId: String) {
+        scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val tr = repo.getTrackById(trackId) ?: return@launch
+            val mediaItem = if (isPlayableLocalTrack(tr)) {
+                buildLocalMediaItem(tr)
+            } else {
+                toastMessage.value = "Đang thêm \"${tr.title}\" vào hàng đợi..."
+                resolveOnlineOrCachedMediaItem(
+                    ResolvedTrack(
+                        videoId = tr.videoId,
+                        url = tr.sourceUrl,
+                        title = tr.title,
+                        artist = tr.artist,
+                        durationSec = tr.durationSec,
+                        thumbnailUrl = tr.thumbnailUrl
+                    )
+                )
+            }
+            if (mediaItem == null) {
+                toastMessage.value = "Không thể thêm \"${tr.title}\" vào hàng đợi."
+                return@launch
+            }
+            appendMediaItemToQueue(ctrl, mediaItem)
+            toastMessage.value = "Đã thêm \"${tr.title}\" vào hàng đợi."
+        }
+    }
+
+    @JavascriptInterface
+    fun addOnlineTrackToQueue(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSec: Long,
+        thumbnailUrl: String?
+    ) {
+        scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            val resolved = ResolvedTrack(
+                videoId = videoId,
+                url = "https://www.youtube.com/watch?v=$videoId",
+                title = title,
+                artist = artist,
+                durationSec = durationSec,
+                thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            )
+            val isAlreadyCached = lastTracks.any { it.videoId == videoId && isPlayableLocalTrack(it) }
+            if (!isAlreadyCached) {
+                toastMessage.value = "Đang thêm \"$title\" vào hàng đợi..."
+            }
+            val mediaItem = resolveOnlineOrCachedMediaItem(resolved)
+            if (mediaItem == null) {
+                toastMessage.value = "Không thể thêm \"$title\" vào hàng đợi."
+                return@launch
+            }
+            appendMediaItemToQueue(ctrl, mediaItem)
+            toastMessage.value = "Đã thêm \"$title\" vào hàng đợi."
+        }
+    }
+
+    private fun tagAsUserQueued(item: MediaItem): MediaItem {
+        val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply {
+            putBoolean("user_queued", true)
+        }
+        return item.buildUpon()
+            .setMediaMetadata(
+                item.mediaMetadata.buildUpon()
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun appendMediaItemToQueue(ctrl: MediaController, item: MediaItem) {
+        val tagged = tagAsUserQueued(item)
+        if (ctrl.mediaItemCount == 0) {
+            ctrl.addMediaItem(tagged)
+            ctrl.prepare()
+        } else {
+            // Spotify-style FIFO: insert after any user-queued items right after current track
+            var insertPos = (ctrl.currentMediaItemIndex + 1).coerceIn(0, ctrl.mediaItemCount)
+            while (insertPos < ctrl.mediaItemCount &&
+                ctrl.getMediaItemAt(insertPos).mediaMetadata.extras?.getBoolean("user_queued", false) == true
+            ) {
+                insertPos++
+            }
+            ctrl.addMediaItem(insertPos, tagged)
+            if (ctrl.playbackState == Player.STATE_IDLE) {
+                ctrl.prepare()
+            }
+            if (ctrl.shuffleModeEnabled) {
+                sendSessionCommand(ctrl, PlaybackService.CMD_SYNC_IDENTITY_SHUFFLE)
+            }
+        }
+        pushCurrentState()
     }
 
     @JavascriptInterface

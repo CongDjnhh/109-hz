@@ -179,6 +179,7 @@ class PlaybackService : MediaSessionService() {
                 val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                     .add(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
                     .add(SessionCommand(CMD_APPLY_SMART_SHUFFLE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SYNC_IDENTITY_SHUFFLE, Bundle.EMPTY))
                     .add(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
                     .add(SessionCommand(CMD_SET_SPEED, Bundle.EMPTY))
                     .add(SessionCommand(CMD_SET_SLEEP_TIMER, Bundle.EMPTY))
@@ -206,6 +207,7 @@ class PlaybackService : MediaSessionService() {
                 when (customCommand.customAction) {
                     CMD_TOGGLE_SHUFFLE -> applySmartShuffle(!(player?.shuffleModeEnabled ?: false))
                     CMD_APPLY_SMART_SHUFFLE -> applySmartShuffle(args.getBoolean(ARG_ENABLED, false))
+                    CMD_SYNC_IDENTITY_SHUFFLE -> syncIdentityShuffleOrder()
                     CMD_CYCLE_REPEAT -> cycleRepeatMode()
                     CMD_SET_SPEED -> setPlaybackSpeed(args.getFloat(ARG_SPEED, 1.0f))
                     CMD_SET_SLEEP_TIMER -> setSleepTimer(args.getString(ARG_SLEEP_MODE, "OFF"))
@@ -515,6 +517,14 @@ class PlaybackService : MediaSessionService() {
     private fun stopPlaybackTicker() {
         tickerJob?.cancel()
         tickerJob = null
+    }
+
+    @OptIn(UnstableApi::class)
+    fun syncIdentityShuffleOrder() {
+        val exo = player ?: return
+        if (exo.shuffleModeEnabled && exo.mediaItemCount > 1) {
+            exo.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(IntArray(exo.mediaItemCount) { it }, 0L))
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -990,6 +1000,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val CMD_TOGGLE_SHUFFLE = "com.ytaudio.offline.CMD_TOGGLE_SHUFFLE"
         const val CMD_APPLY_SMART_SHUFFLE = "com.ytaudio.offline.CMD_APPLY_SMART_SHUFFLE"
+        const val CMD_SYNC_IDENTITY_SHUFFLE = "com.ytaudio.offline.CMD_SYNC_IDENTITY_SHUFFLE"
         const val CMD_CYCLE_REPEAT = "com.ytaudio.offline.CMD_CYCLE_REPEAT"
         const val CMD_SET_SPEED = "com.ytaudio.offline.CMD_SET_SPEED"
         const val CMD_SET_SLEEP_TIMER = "com.ytaudio.offline.CMD_SET_SLEEP_TIMER"

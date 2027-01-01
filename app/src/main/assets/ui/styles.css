@@ -1782,7 +1782,7 @@ body { background: var(--bg); }
 .np-skip-btn { width: 48px; height: 48px; }
 .np-transport { gap: 13px; }
 .np-chip-btn { min-height: 37px; padding: 0 12px; border-radius: 999px; background: var(--surface); border-color: var(--line); font-size: 10px; }
-.bottom-modal { border-radius: 24px 24px 0 0; background: #111b18; border-color: var(--line); }
+.bottom-modal { border-radius: 24px 24px 0 0; background: var(--surface); border-color: var(--line); }
 .toast-pill { border-radius: 13px; background: #e8f6ee; color: #0a1710; font-weight: 650; }
 
 button, input, summary { touch-action: manipulation; }
@@ -1860,6 +1860,14 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
   letter-spacing: -1px;
   touch-action: none;
   cursor: grab;
+}
+
+.track-list:not(.can-reorder) .drag-handle {
+  display: none;
+}
+
+.track-list.can-reorder .track-row {
+  grid-template-columns: 24px 48px 1fr auto auto auto;
 }
 
 .logo-custom-img {
