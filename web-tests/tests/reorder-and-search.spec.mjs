@@ -249,4 +249,27 @@ test("long-press opens track options with 'Thêm bài hát vào hàng đợi' in
   await page.locator("#btn-ota-banner-apply").click();
   const apkCall = await page.evaluate(() => window.__calls.find((c) => c.method === "downloadAndInstallNativeUpdate"));
   expect(apkCall).toEqual({ method: "downloadAndInstallNativeUpdate", args: [] });
+
+  // 5) Multi-select bulk actions: Add to Queue & Add to Playlist with animated bar + modal
+  await page.evaluate(() => {
+    window.NativeAudio.addTracksToQueue = (json) => window.__calls.push({ method: "addTracksToQueue", args: [json] });
+    window.NativeAudio.addTracksToPlaylist = (json, plId) => window.__calls.push({ method: "addTracksToPlaylist", args: [json, plId] });
+  });
+  await page.locator('.nav-btn[data-tab="library"]').click();
+  await page.locator("#btn-multi-select").click();
+  await expect(page.locator("#bulk-action-bar")).toBeVisible();
+  await page.locator("#track-list .track-row").nth(0).click();
+  await page.locator("#track-list .track-row").nth(2).click();
+  await expect(page.locator("#btn-bulk-add-queue")).toContainText("Thêm vào hàng đợi (2)");
+  await page.locator("#btn-bulk-add-queue").click();
+  const bulkQCall = await page.evaluate(() => window.__calls.find((c) => c.method === "addTracksToQueue"));
+  expect(bulkQCall).toEqual({ method: "addTracksToQueue", args: [JSON.stringify(["t1", "t3"])] });
+
+  await page.locator("#btn-multi-select").click();
+  await page.locator("#track-list .track-row").nth(1).click();
+  await page.locator("#btn-bulk-add-playlist").click();
+  await expect(page.locator("#modal-backdrop")).toHaveClass(/is-open/);
+  await page.locator("#modal-body .modal-action", { hasText: "My Mix" }).click();
+  const bulkPlCall = await page.evaluate(() => window.__calls.find((c) => c.method === "addTracksToPlaylist"));
+  expect(bulkPlCall).toEqual({ method: "addTracksToPlaylist", args: [JSON.stringify(["t2"]), "pl1"] });
 });

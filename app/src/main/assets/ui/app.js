@@ -189,16 +189,24 @@
     return hz >= 1000 ? (hz / 1000).toFixed(hz % 1000 === 0 ? 0 : 1) + "kHz" : hz + "Hz";
   }
 
+  let toastHideTimer = null;
   function showToast(msg) {
     const el = document.getElementById("toast");
     if (uiState.activeToastText === msg && !el.hidden) return;
     uiState.activeToastText = msg;
     el.textContent = msg;
-    el.hidden = false;
+    clearTimeout(toastHideTimer);
     clearTimeout(uiState.toastTimer);
+    el.hidden = false;
+    requestAnimationFrame(function () {
+      el.classList.add("is-visible");
+    });
     uiState.toastTimer = setTimeout(function () {
-      el.hidden = true;
+      el.classList.remove("is-visible");
       uiState.activeToastText = null;
+      toastHideTimer = setTimeout(function () {
+        el.hidden = true;
+      }, 210);
       if (bridge()) bridge().clearToast();
     }, 3600);
   }
@@ -285,8 +293,11 @@
   const modalBackdrop = document.getElementById("modal-backdrop");
   const modalTitle = document.getElementById("modal-title");
   const modalBody = document.getElementById("modal-body");
+  let modalCloseTimer = null;
 
   function openModal(title, builderFn, opts) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
     uiState.queueModalOpen = Boolean(opts && opts.isQueue);
     uiState.themeModalOpen = Boolean(opts && opts.isThemes);
     uiState.brandModalOpen = Boolean(opts && opts.isBrand);
@@ -294,13 +305,20 @@
     modalBody.innerHTML = "";
     builderFn(modalBody);
     modalBackdrop.hidden = false;
+    // Trigger CSS transition from translated/faded state
+    void modalBackdrop.offsetHeight;
+    modalBackdrop.classList.add("is-open");
   }
 
   function closeModal() {
     uiState.queueModalOpen = false;
     uiState.themeModalOpen = false;
     uiState.brandModalOpen = false;
-    modalBackdrop.hidden = true;
+    modalBackdrop.classList.remove("is-open");
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = setTimeout(function () {
+      modalBackdrop.hidden = true;
+    }, 220);
   }
 
   let suppressNextModalClick = false;
@@ -1068,6 +1086,7 @@
         clearTimeout(timer);
         timer = null;
       }
+      el.classList.remove("is-pressing");
       activePointerId = null;
     }
 
@@ -1077,9 +1096,11 @@
       activePointerId = e.pointerId;
       startX = e.clientX;
       startY = e.clientY;
+      el.classList.add("is-pressing");
       timer = setTimeout(function () {
         timer = null;
         activePointerId = null;
+        el.classList.remove("is-pressing");
         lastDragEndedAt = Date.now();
         suppressNextModalClick = true;
         triggerHaptic("confirm");
@@ -1151,7 +1172,7 @@
         if (activePointerId !== null) {
           try { draggedEl.releasePointerCapture(activePointerId); } catch (err) {}
         }
-        draggedEl.classList.remove("is-dragging");
+        draggedEl.classList.remove("is-dragging", "is-pressing");
         draggedEl.style.transform = "";
       }
       container.classList.remove("drag-active-list");
@@ -1222,6 +1243,7 @@
       hasMovedDuringDrag = false;
 
       if (!dragAllowed || idx < 0) {
+        row.classList.add("is-pressing");
         timer = setTimeout(function () {
           const targetRow = draggedEl;
           cleanup();
@@ -1697,13 +1719,25 @@
     }
   }
 
+  let bulkBarHideTimer = null;
   function updateBulkActionBar(visibleTracks) {
     const bar = document.getElementById("bulk-action-bar");
     if (!bar) return;
     const show = Boolean(uiState.multiSelectMode && uiState.activeTab === "library");
-    bar.hidden = !show;
     document.body.classList.toggle("is-bulk-selecting", show);
-    if (!show) return;
+    if (!show) {
+      bar.classList.remove("is-visible");
+      clearTimeout(bulkBarHideTimer);
+      bulkBarHideTimer = setTimeout(function () {
+        if (!uiState.multiSelectMode || uiState.activeTab !== "library") bar.hidden = true;
+      }, 210);
+      return;
+    }
+    clearTimeout(bulkBarHideTimer);
+    bar.hidden = false;
+    requestAnimationFrame(function () {
+      bar.classList.add("is-visible");
+    });
 
     const list = Array.isArray(visibleTracks) ? visibleTracks : [];
     const n = uiState.selectedTrackIds.size;
@@ -1716,18 +1750,29 @@
       selectAllBtn.textContent = allSelected ? "Bỏ chọn" : "Chọn tất cả";
     }
 
+    const btnAddQueue = document.getElementById("btn-bulk-add-queue");
+    const btnAddPl = document.getElementById("btn-bulk-add-playlist");
     const btnRemPl = document.getElementById("btn-bulk-remove-playlist");
     const btnRemCache = document.getElementById("btn-bulk-remove-cache");
     const btnDelDl = document.getElementById("btn-bulk-delete-downloaded");
     const isOffline = uiState.libraryFilter === "offline";
+    const isPlaylist = uiState.libraryFilter === "all";
 
+    if (btnAddQueue) {
+      btnAddQueue.disabled = n === 0;
+      btnAddQueue.textContent = "Thêm vào hàng đợi (" + n + ")";
+    }
+    if (btnAddPl) {
+      btnAddPl.disabled = n === 0;
+      btnAddPl.textContent = "Thêm vào playlist (" + n + ")";
+    }
     if (btnRemPl) {
-      btnRemPl.hidden = isOffline;
+      btnRemPl.hidden = !isPlaylist;
       btnRemPl.disabled = n === 0;
       btnRemPl.textContent = "Xóa khỏi playlist (" + n + ")";
     }
     if (btnRemCache) {
-      btnRemCache.hidden = isOffline;
+      btnRemCache.hidden = !isPlaylist;
       btnRemCache.disabled = n === 0;
       btnRemCache.textContent = "Xóa file offline (" + n + ")";
     }
@@ -1891,7 +1936,7 @@
 
     const isOffline = uiState.libraryFilter === "offline";
     const isPlaylistView = uiState.libraryFilter === "all";
-    const canMultiSelect = (isPlaylistView || isOffline) && (filtered.length > 0 || uiState.multiSelectMode);
+    const canMultiSelect = filtered.length > 0 || uiState.multiSelectMode;
     if (!canMultiSelect && uiState.multiSelectMode) {
       uiState.multiSelectMode = false;
       uiState.selectedTrackIds.clear();
@@ -3152,6 +3197,61 @@
         list.forEach(function (t) { uiState.selectedTrackIds.add(t.id); });
       }
       if (uiState.native) renderTracks(uiState.native);
+    });
+  }
+
+  function getOrderedSelectedTrackIds() {
+    const ordered = [];
+    const seen = new Set();
+    (virtualTracksRef || []).forEach(function (t) {
+      if (uiState.selectedTrackIds.has(t.id) && !seen.has(t.id)) {
+        seen.add(t.id);
+        ordered.push(t.id);
+      }
+    });
+    uiState.selectedTrackIds.forEach(function (id) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    });
+    return ordered;
+  }
+
+  const btnBulkAddQueue = document.getElementById("btn-bulk-add-queue");
+  if (btnBulkAddQueue) {
+    btnBulkAddQueue.addEventListener("click", function () {
+      const ids = getOrderedSelectedTrackIds();
+      if (!ids.length) return;
+      triggerHaptic("confirm");
+      if (bridge()) {
+        if (typeof bridge().addTracksToQueue === "function") {
+          bridge().addTracksToQueue(JSON.stringify(ids));
+        } else if (typeof bridge().addToQueue === "function") {
+          ids.forEach(function (id) { bridge().addToQueue(id); });
+        } else {
+          showToast("Cập nhật bản App mới nhất để thêm nhiều bài vào hàng đợi.");
+        }
+      }
+      exitMultiSelectMode(true);
+    });
+  }
+
+  const btnBulkAddPl = document.getElementById("btn-bulk-add-playlist");
+  if (btnBulkAddPl) {
+    btnBulkAddPl.addEventListener("click", function () {
+      const ids = getOrderedSelectedTrackIds();
+      if (!ids.length) return;
+      openChoosePlaylistModal(ids.length + " bài đã chọn", function (targetPlId) {
+        if (bridge()) {
+          if (typeof bridge().addTracksToPlaylist === "function") {
+            bridge().addTracksToPlaylist(JSON.stringify(ids), targetPlId);
+          } else if (typeof bridge().addTrackToPlaylist === "function") {
+            ids.forEach(function (id) { bridge().addTrackToPlaylist(id, targetPlId); });
+          }
+        }
+        exitMultiSelectMode(true);
+      });
     });
   }
 

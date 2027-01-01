@@ -698,6 +698,49 @@ class NativeAudioBridge(
         }
     }
 
+    @JavascriptInterface
+    fun addTracksToQueue(trackIdsJson: String) {
+        val ids = parseStringListJson(trackIdsJson)
+        if (ids.isEmpty()) return
+        scope.launch {
+            val ctrl = ensureController()
+            if (ctrl == null) {
+                toastMessage.value = "Không thể kết nối dịch vụ phát nhạc."
+                return@launch
+            }
+            var addedCount = 0
+            for (trackId in ids) {
+                val tr = repo.getTrackById(trackId) ?: continue
+                val mediaItem = if (isPlayableLocalTrack(tr)) {
+                    buildLocalMediaItem(tr)
+                } else {
+                    resolveOnlineOrCachedMediaItem(
+                        ResolvedTrack(
+                            videoId = tr.videoId,
+                            url = tr.sourceUrl,
+                            title = tr.title,
+                            artist = tr.artist,
+                            durationSec = tr.durationSec,
+                            thumbnailUrl = tr.thumbnailUrl
+                        )
+                    )
+                } ?: continue
+                insertSpotifyQueueItem(ctrl, mediaItem)
+                addedCount++
+            }
+            if (addedCount > 0) {
+                if (ctrl.shuffleModeEnabled) {
+                    sendSessionCommand(ctrl, PlaybackService.CMD_SYNC_IDENTITY_SHUFFLE)
+                }
+                pushCurrentState()
+                haptic("confirm")
+                toastMessage.value = "Đã thêm $addedCount bài vào hàng đợi."
+            } else {
+                toastMessage.value = "Không thể thêm các bài đã chọn vào hàng đợi."
+            }
+        }
+    }
+
     private fun tagAsUserQueued(item: MediaItem): MediaItem {
         val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply {
             putBoolean("user_queued", true)
@@ -711,7 +754,7 @@ class NativeAudioBridge(
             .build()
     }
 
-    private fun appendMediaItemToQueue(ctrl: MediaController, item: MediaItem) {
+    private fun insertSpotifyQueueItem(ctrl: MediaController, item: MediaItem) {
         val tagged = tagAsUserQueued(item)
         if (ctrl.mediaItemCount == 0) {
             ctrl.addMediaItem(tagged)
@@ -728,9 +771,13 @@ class NativeAudioBridge(
             if (ctrl.playbackState == Player.STATE_IDLE) {
                 ctrl.prepare()
             }
-            if (ctrl.shuffleModeEnabled) {
-                sendSessionCommand(ctrl, PlaybackService.CMD_SYNC_IDENTITY_SHUFFLE)
-            }
+        }
+    }
+
+    private fun appendMediaItemToQueue(ctrl: MediaController, item: MediaItem) {
+        insertSpotifyQueueItem(ctrl, item)
+        if (ctrl.shuffleModeEnabled) {
+            sendSessionCommand(ctrl, PlaybackService.CMD_SYNC_IDENTITY_SHUFFLE)
         }
         pushCurrentState()
     }
@@ -1245,6 +1292,24 @@ class NativeAudioBridge(
             val added = repo.addTrackToPlaylist(trackId, targetPlaylistId)
             haptic("confirm")
             toastMessage.value = if (added) "Đã thêm bài vào playlist." else "Bài hát đã có trong playlist này."
+        }
+    }
+
+    @JavascriptInterface
+    fun addTracksToPlaylist(trackIdsJson: String, targetPlaylistId: String) {
+        val ids = parseStringListJson(trackIdsJson)
+        if (ids.isEmpty() || targetPlaylistId.isBlank()) return
+        scope.launch {
+            var added = 0
+            for (id in ids) {
+                if (repo.addTrackToPlaylist(id, targetPlaylistId)) added++
+            }
+            haptic("confirm")
+            toastMessage.value = if (added > 0) {
+                "Đã thêm $added bài vào playlist."
+            } else {
+                "Các bài đã chọn đều đã có trong playlist này."
+            }
         }
     }
 
