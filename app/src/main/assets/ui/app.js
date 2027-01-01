@@ -1750,14 +1750,22 @@
       selectAllBtn.textContent = allSelected ? "Bỏ chọn" : "Chọn tất cả";
     }
 
+    const btnRestoreOff = document.getElementById("btn-bulk-restore-offline");
     const btnAddQueue = document.getElementById("btn-bulk-add-queue");
     const btnAddPl = document.getElementById("btn-bulk-add-playlist");
     const btnRemPl = document.getElementById("btn-bulk-remove-playlist");
     const btnRemCache = document.getElementById("btn-bulk-remove-cache");
     const btnDelDl = document.getElementById("btn-bulk-delete-downloaded");
+    const btnDelRemoved = document.getElementById("btn-bulk-delete-removed");
     const isOffline = uiState.libraryFilter === "offline";
+    const isRemoved = uiState.libraryFilter === "removed";
     const isPlaylist = uiState.libraryFilter === "all";
 
+    if (btnRestoreOff) {
+      btnRestoreOff.hidden = !isRemoved;
+      btnRestoreOff.disabled = n === 0;
+      btnRestoreOff.textContent = "Tải lại offline (" + n + ")";
+    }
     if (btnAddQueue) {
       btnAddQueue.disabled = n === 0;
       btnAddQueue.textContent = "Thêm vào hàng đợi (" + n + ")";
@@ -1781,11 +1789,16 @@
       btnDelDl.disabled = n === 0;
       btnDelDl.textContent = "Xóa nhạc đã tải (" + n + ")";
     }
+    if (btnDelRemoved) {
+      btnDelRemoved.hidden = !isRemoved;
+      btnDelRemoved.disabled = n === 0;
+      btnDelRemoved.textContent = "Xóa hẳn (" + n + ")";
+    }
   }
 
   function renderSyncBanner(s) {
     const banner = document.getElementById("sync-banner");
-    if (uiState.libraryFilter === "offline") {
+    if (uiState.libraryFilter === "offline" || uiState.libraryFilter === "removed") {
       banner.hidden = true;
       return;
     }
@@ -1879,6 +1892,8 @@
     }
     if (filter === "offline") {
       sourceTracks = getDownloadedTracksList(s);
+    } else if (filter === "removed") {
+      sourceTracks = s.removedOfflineTracks || [];
     } else if (filter === "favorites") {
       sourceTracks = s.favorites || [];
     } else if (filter === "history") {
@@ -1896,12 +1911,16 @@
     const toolbar = document.getElementById("library-toolbar");
     const listEl = document.getElementById("track-list");
     const downloaded = getDownloadedTracksList(s);
+    const removedOffline = s.removedOfflineTracks || [];
     const countBadge = document.getElementById("offline-filter-count");
     if (countBadge) countBadge.textContent = String(downloaded.length);
+    const removedBadge = document.getElementById("removed-filter-count");
+    if (removedBadge) removedBadge.textContent = String(removedOffline.length);
 
     const hasAnyCollection =
       Boolean(s.activePlaylistId) ||
       downloaded.length > 0 ||
+      removedOffline.length > 0 ||
       (s.favorites && s.favorites.length) ||
       (s.history && s.history.length);
     toolbar.hidden = !hasAnyCollection;
@@ -1935,6 +1954,7 @@
     });
 
     const isOffline = uiState.libraryFilter === "offline";
+    const isRemoved = uiState.libraryFilter === "removed";
     const isPlaylistView = uiState.libraryFilter === "all";
     const canMultiSelect = filtered.length > 0 || uiState.multiSelectMode;
     if (!canMultiSelect && uiState.multiSelectMode) {
@@ -1946,7 +1966,7 @@
     const btnRename = document.getElementById("btn-rename-playlist");
     const btnDelete = document.getElementById("btn-delete-playlist");
     const btnMulti = document.getElementById("btn-multi-select");
-    if (btnPlayAll) btnPlayAll.hidden = isOffline;
+    if (btnPlayAll) btnPlayAll.hidden = isOffline || isRemoved;
     if (btnRename) btnRename.hidden = !isPlaylistView || !s.activePlaylistId;
     if (btnDelete) btnDelete.hidden = !isPlaylistView || !s.activePlaylistId;
     if (btnMulti) {
@@ -1965,6 +1985,8 @@
       none.className = "empty-box";
       if (uiState.libraryFilter === "offline") {
         none.textContent = "Chưa có bài hát nào được tải offline. Hãy tải nhạc từ playlist hoặc mục Tìm kiếm.";
+      } else if (uiState.libraryFilter === "removed") {
+        none.textContent = "Chưa có bài hát nào đã xóa offline.";
       } else if (uiState.libraryFilter === "favorites") {
         none.textContent = "Chưa có bài hát yêu thích nào. Chạm biểu tượng trái tim để lưu bài bạn thích.";
       } else if (uiState.libraryFilter === "history") {
@@ -2085,6 +2107,14 @@
         if (uiState.libraryFilter === "offline") {
           if (typeof bridge().playDownloadedTracks === "function") {
             bridge().playDownloadedTracks(curTr.id, false);
+          } else {
+            bridge().playTrack(curTr.id, curTr.playlistId);
+          }
+        } else if (uiState.libraryFilter === "removed") {
+          if (typeof bridge().playOnlineSearchResult === "function") {
+            bridge().playOnlineSearchResult(
+              curTr.videoId, curTr.title, curTr.artist, Number(curTr.durationSec || 0), curTr.thumbnail || ""
+            );
           } else {
             bridge().playTrack(curTr.id, curTr.playlistId);
           }
@@ -2268,6 +2298,40 @@
     }, { passive: true });
   })();
 
+  function enterMultiSelectWithTrack(trackId) {
+    if (!trackId) return;
+    uiState.multiSelectMode = true;
+    uiState.selectedTrackIds.clear();
+    uiState.selectedTrackIds.add(trackId);
+    triggerHaptic("confirm");
+    if (uiState.native) renderTracks(uiState.native);
+  }
+
+  function openDeleteChoiceModal(tr, title, singleLabel, onSingleDelete) {
+    openModal(title, function (body) {
+      const singleBtn = document.createElement("button");
+      singleBtn.type = "button";
+      singleBtn.className = "modal-action is-danger";
+      singleBtn.textContent = singleLabel;
+      singleBtn.addEventListener("click", function () {
+        closeModal();
+        onSingleDelete();
+      });
+
+      const multiBtn = document.createElement("button");
+      multiBtn.type = "button";
+      multiBtn.className = "modal-action";
+      multiBtn.textContent = "Chọn nhiều bài để xóa...";
+      multiBtn.addEventListener("click", function () {
+        closeModal();
+        enterMultiSelectWithTrack(tr.id);
+      });
+
+      body.appendChild(singleBtn);
+      body.appendChild(multiBtn);
+    });
+  }
+
   function openTrackMenu(tr) {
     openModal(tr.title, function (body) {
       const addAction = function (label, cls, fn) {
@@ -2281,6 +2345,49 @@
         });
         body.appendChild(b);
       };
+
+      if (uiState.libraryFilter === "removed") {
+        addAction("Nghe online ngay", "", function () {
+          if (!bridge()) return;
+          if (typeof bridge().playOnlineSearchResult === "function") {
+            bridge().playOnlineSearchResult(
+              tr.videoId, tr.title, tr.artist, Number(tr.durationSec || 0), tr.thumbnail || ""
+            );
+          }
+        });
+        addAction("Thêm bài hát vào hàng đợi", "", function () {
+          if (!bridge()) return;
+          if (typeof bridge().addToQueue === "function") {
+            bridge().addToQueue(tr.id);
+          } else if (typeof bridge().addOnlineTrackToQueue === "function") {
+            bridge().addOnlineTrackToQueue(
+              tr.videoId, tr.title, tr.artist, Number(tr.durationSec || 0), tr.thumbnail || ""
+            );
+          }
+        });
+        addAction("Tải lại offline bài này", "", function () {
+          if (!bridge()) return;
+          if (typeof bridge().restoreRemovedOfflineTracks === "function") {
+            bridge().restoreRemovedOfflineTracks(JSON.stringify([tr.id]));
+          } else {
+            bridge().recacheTrack(tr.id);
+          }
+        });
+        addAction("Thêm vào Playlist khác...", "", function () {
+          openChoosePlaylistModal(tr.title, function (targetPlId) {
+            if (bridge()) bridge().addTrackToPlaylist(tr.id, targetPlId);
+          });
+        });
+        addAction("Xóa hẳn khỏi danh sách", "is-danger", function () {
+          openDeleteChoiceModal(tr, "Xóa hẳn: " + tr.title, "Chỉ xóa bài này", function () {
+            if (!bridge()) return;
+            if (typeof bridge().permanentlyDeleteRemovedOffline === "function") {
+              bridge().permanentlyDeleteRemovedOffline(JSON.stringify([tr.id]));
+            }
+          });
+        });
+        return;
+      }
 
       addAction("Phát ngay", "", function () {
         if (!bridge()) return;
@@ -2315,21 +2422,27 @@
       });
       if (uiState.libraryFilter === "offline") {
         addAction("Xóa nhạc đã tải khỏi máy", "is-danger", function () {
-          if (!bridge()) return;
-          if (typeof bridge().deleteDownloadedTracks === "function") {
-            bridge().deleteDownloadedTracks(JSON.stringify([tr.videoId || tr.id]));
-          } else {
-            bridge().removeTrackCache(tr.id);
-          }
+          openDeleteChoiceModal(tr, "Xóa nhạc đã tải: " + tr.title, "Chỉ xóa bài này", function () {
+            if (!bridge()) return;
+            if (typeof bridge().deleteDownloadedTracks === "function") {
+              bridge().deleteDownloadedTracks(JSON.stringify([tr.videoId || tr.id]));
+            } else {
+              bridge().removeTrackCache(tr.id);
+            }
+          });
         });
       } else {
         if (tr.cacheState === "CACHED") {
           addAction("Xóa file offline bài này khỏi máy", "is-danger", function () {
-            if (bridge()) bridge().removeTrackCache(tr.id);
+            openDeleteChoiceModal(tr, "Xóa file offline: " + tr.title, "Chỉ xóa bài này", function () {
+              if (bridge()) bridge().removeTrackCache(tr.id);
+            });
           });
         }
         addAction("Xóa bài khỏi playlist này (giữ file đã tải)", "is-danger", function () {
-          if (bridge()) bridge().removeTrackFromPlaylist(tr.id);
+          openDeleteChoiceModal(tr, "Xóa khỏi playlist: " + tr.title, "Chỉ xóa bài này", function () {
+            if (bridge()) bridge().removeTrackFromPlaylist(tr.id);
+          });
         });
       }
     });
@@ -3216,6 +3329,45 @@
       }
     });
     return ordered;
+  }
+
+  const btnBulkRestoreOff = document.getElementById("btn-bulk-restore-offline");
+  if (btnBulkRestoreOff) {
+    btnBulkRestoreOff.addEventListener("click", function () {
+      const ids = getOrderedSelectedTrackIds();
+      if (!ids.length) return;
+      triggerHaptic("confirm");
+      if (bridge()) {
+        if (typeof bridge().restoreRemovedOfflineTracks === "function") {
+          bridge().restoreRemovedOfflineTracks(JSON.stringify(ids));
+        } else {
+          ids.forEach(function (id) { bridge().recacheTrack(id); });
+        }
+      }
+      exitMultiSelectMode(true);
+    });
+  }
+
+  const btnBulkDelRemoved = document.getElementById("btn-bulk-delete-removed");
+  if (btnBulkDelRemoved) {
+    btnBulkDelRemoved.addEventListener("click", function () {
+      const ids = getOrderedSelectedTrackIds();
+      if (!ids.length) return;
+      openModal("Xóa hẳn " + ids.length + " bài khỏi Đã xóa offline?", function (body) {
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "modal-action is-danger";
+        confirmBtn.textContent = "Xác nhận xóa hẳn (" + ids.length + ")";
+        confirmBtn.addEventListener("click", function () {
+          closeModal();
+          if (bridge() && typeof bridge().permanentlyDeleteRemovedOffline === "function") {
+            bridge().permanentlyDeleteRemovedOffline(JSON.stringify(ids));
+          }
+          exitMultiSelectMode(true);
+        });
+        body.appendChild(confirmBtn);
+      });
+    });
   }
 
   const btnBulkAddQueue = document.getElementById("btn-bulk-add-queue");

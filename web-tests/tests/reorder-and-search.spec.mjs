@@ -142,6 +142,7 @@ test("removes YouTube share card, shows expanded search suggestions, and support
   await expect(qRows).toHaveCount(3);
   await expect(page.locator('.queue-list [aria-label="Đẩy lên"]')).toHaveCount(0);
   await expect(page.locator('.queue-list [aria-label="Đẩy xuống"]')).toHaveCount(0);
+  await page.waitForTimeout(300);
   const qFrom = await qRows.nth(2).boundingBox();
   const qTo = await qRows.nth(0).boundingBox();
 
@@ -272,4 +273,36 @@ test("long-press opens track options with 'Thêm bài hát vào hàng đợi' in
   await page.locator("#modal-body .modal-action", { hasText: "My Mix" }).click();
   const bulkPlCall = await page.evaluate(() => window.__calls.find((c) => c.method === "addTracksToPlaylist"));
   expect(bulkPlCall).toEqual({ method: "addTracksToPlaylist", args: [JSON.stringify(["t2"]), "pl1"] });
+
+  // 6) Long-press delete shows 2-option choice -> entering multi-select pre-selects that track
+  await page.evaluate(() => {
+    window.NativeAudio.restoreRemovedOfflineTracks = (json) => window.__calls.push({ method: "restoreRemovedOfflineTracks", args: [json] });
+    window.NativeAudio.permanentlyDeleteRemovedOffline = (json) => window.__calls.push({ method: "permanentlyDeleteRemovedOffline", args: [json] });
+  });
+  const firstRow = page.locator("#track-list .track-row").nth(0);
+  await firstRow.locator(".tr-more-btn").click();
+  await page.locator("#modal-body .modal-action", { hasText: "Xóa file offline bài này khỏi máy" }).click();
+  await expect(page.locator("#modal-body")).toContainText("Chỉ xóa bài này");
+  await page.locator("#modal-body .modal-action", { hasText: "Chọn nhiều bài để xóa..." }).click();
+  await expect(page.locator("#bulk-action-bar")).toBeVisible();
+  await expect(page.locator("#bulk-selected-count")).toContainText("Đã chọn 1 bài");
+  await page.locator("#btn-bulk-cancel").click();
+
+  // 7) Dedicated "Đã xóa offline" chip plays online on tap and restores ONLY the 1 chosen track
+  await page.evaluate((s) => window.__onNativeState(s), makeState({
+    removedOfflineTracks: [
+      { id: "__removed_offline___v9", playlistId: "__removed_offline__", videoId: "v9", title: "Deleted Track", artist: "MCK", durationSec: 200, durationText: "3:20", thumbnail: null, codec: null, bitrateKbps: 0, cacheProgress: 0, cacheState: "PENDING", isFavorite: false }
+    ]
+  }));
+  await page.locator("#filter-chip-removed").click();
+  await expect(page.locator("#sync-banner")).toBeHidden();
+  const remRow = page.locator("#track-list .track-row").first();
+  await expect(remRow).toContainText("Deleted Track");
+  await remRow.click();
+  const onlinePlayCall = await page.evaluate(() => window.__calls.find((c) => c.method === "playOnlineSearchResult"));
+  expect(onlinePlayCall).toEqual({ method: "playOnlineSearchResult", args: ["v9", "Deleted Track", "MCK", 200, ""] });
+  await remRow.locator(".tr-more-btn").click();
+  await page.locator("#modal-body .modal-action", { hasText: "Tải lại offline bài này" }).click();
+  const restoreCall = await page.evaluate(() => window.__calls.find((c) => c.method === "restoreRemovedOfflineTracks"));
+  expect(restoreCall).toEqual({ method: "restoreRemovedOfflineTracks", args: [JSON.stringify(["__removed_offline___v9"])] });
 });

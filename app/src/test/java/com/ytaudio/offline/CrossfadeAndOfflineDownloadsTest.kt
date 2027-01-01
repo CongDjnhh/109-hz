@@ -205,7 +205,7 @@ class CrossfadeAndOfflineDownloadsTest {
     }
 
     @Test
-    fun `deleteDownloadedTracks and removeTracksCache delete physical files while keeping playlist rows PENDING`() {
+    fun `deleteDownloadedTracks and removeTracksCache delete files, remove from playlists, move to removed_offline, and restore single track`() {
         val context = ApplicationProvider.getApplicationContext<App>()
         val db = newInMemoryDb()
         val audioDir = File(context.filesDir, "offline_audio").apply { mkdirs() }
@@ -284,21 +284,27 @@ class CrossfadeAndOfflineDownloadsTest {
                 assertTrue("v3 audio must remain untouched", audioV3.exists())
 
                 assertTrue(repo.getTracksForPlaylist(MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID).isEmpty())
-
-                val v2Row = repo.getTrackById("pl_user__v2")
-                assertEquals(CacheState.PENDING, v2Row?.cacheState)
-                assertEquals(0, v2Row?.cacheProgress)
-                assertNull(v2Row?.localAudioPath)
-                assertNull(v2Row?.localThumbPath)
-                assertEquals(0L, v2Row?.fileSizeBytes)
+                // Deleted offline track v2 is removed from pl_user so no stuck sync banner remains
+                assertNull(repo.getTrackById("pl_user__v2"))
+                assertEquals(1, repo.getPlaylist("pl_user")?.trackCount)
 
                 val removedByTrackId = repo.removeTracksCache(listOf("pl_user__v3"))
                 assertEquals(1, removedByTrackId)
                 assertFalse("v3 audio must be deleted via removeTracksCache", audioV3.exists())
-                val v3Row = repo.getTrackById("pl_user__v3")
-                assertEquals(CacheState.PENDING, v3Row?.cacheState)
-                assertNull(v3Row?.localAudioPath)
+                assertNull(repo.getTrackById("pl_user__v3"))
+                assertEquals(0, repo.getPlaylist("pl_user")?.trackCount)
                 assertTrue(repo.getDownloadedTracks().isEmpty())
+
+                // All 3 moved into __removed_offline__ and excluded from global pending sync
+                val removedBucket = repo.getTracksForPlaylist(MusicRepository.REMOVED_OFFLINE_PLAYLIST_ID)
+                assertEquals(setOf("v1", "v2", "v3"), removedBucket.map { it.videoId }.toSet())
+                assertTrue(repo.getPendingTracks(null).isEmpty())
+
+                // Restoring 1 track moves ONLY that 1 track to __offline_downloads__
+                val restored = repo.restoreRemovedOfflineTracks(listOf("${MusicRepository.REMOVED_OFFLINE_PLAYLIST_ID}_v2"))
+                assertEquals(listOf("${MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID}_v2"), restored)
+                assertEquals(setOf("v1", "v3"), repo.getTracksForPlaylist(MusicRepository.REMOVED_OFFLINE_PLAYLIST_ID).map { it.videoId }.toSet())
+                assertEquals(listOf("v2"), repo.getTracksForPlaylist(MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID).map { it.videoId })
             }
         } finally {
             db.close()

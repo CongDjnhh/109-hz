@@ -514,7 +514,7 @@ class NativeAudioBridge(
         scope.launch {
             val track = repo.prepareTrackForRecache(trackId)
             if (track != null) {
-                OfflineSyncService.startSync(app, track.playlistId)
+                OfflineSyncService.startSyncTrack(app, track.id)
                 toastMessage.value = "Đang tải lại: ${track.title}"
             }
         }
@@ -524,7 +524,7 @@ class NativeAudioBridge(
     fun removeTrackCache(trackId: String) {
         scope.launch {
             repo.removeSingleTrackCache(trackId)
-            toastMessage.value = "Đã xóa bản cache của bài hát khỏi bộ nhớ."
+            toastMessage.value = "Đã xóa file offline và chuyển bài vào mục Đã xóa offline."
         }
     }
 
@@ -1350,7 +1350,35 @@ class NativeAudioBridge(
             val removed = repo.deleteDownloadedTracks(videoIds)
             if (removed > 0) {
                 haptic("confirm")
-                toastMessage.value = "Đã xóa $removed bài khỏi Các nhạc đã tải."
+                toastMessage.value = "Đã xóa offline $removed bài và chuyển sang mục Đã xóa offline."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun restoreRemovedOfflineTracks(trackIdsJson: String) {
+        val ids = parseStringListJson(trackIdsJson)
+        if (ids.isEmpty()) return
+        onRequestNotificationPermission()
+        scope.launch {
+            val restoredIds = repo.restoreRemovedOfflineTracks(ids)
+            if (restoredIds.isNotEmpty()) {
+                OfflineSyncService.startSyncTracks(app, restoredIds)
+                haptic("confirm")
+                toastMessage.value = "Đang tải lại ${restoredIds.size} bài về Các nhạc đã tải..."
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun permanentlyDeleteRemovedOffline(trackIdsJson: String) {
+        val ids = parseStringListJson(trackIdsJson)
+        if (ids.isEmpty()) return
+        scope.launch {
+            val removed = repo.permanentlyDeleteRemovedOffline(ids)
+            if (removed > 0) {
+                haptic("confirm")
+                toastMessage.value = "Đã xóa hẳn $removed bài khỏi danh sách Đã xóa offline."
             }
         }
     }

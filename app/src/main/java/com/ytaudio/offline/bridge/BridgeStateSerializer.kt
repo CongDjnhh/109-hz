@@ -143,7 +143,10 @@ internal class BridgeStateSerializer {
         appUpdateJson: JSONObject? = null,
         pendingImport: ResolvedPlaylist? = null
     ): String {
-        val visiblePlaylists = playlists.filter { it.id != MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID }
+        val visiblePlaylists = playlists.filter {
+            it.id != MusicRepository.OFFLINE_DOWNLOADS_PLAYLIST_ID &&
+                it.id != MusicRepository.REMOVED_OFFLINE_PLAYLIST_ID
+        }
         val activePlaylistId = selPlId?.takeIf { id -> visiblePlaylists.any { it.id == id } }
             ?: visiblePlaylists.firstOrNull()?.id
 
@@ -226,6 +229,12 @@ internal class BridgeStateSerializer {
             }
             .forEach { tr -> downloadedArr.put(trackToJson(tr)) }
         root.put("downloadedTracks", downloadedArr)
+
+        val removedArr = JSONArray()
+        allTracks
+            .filter { it.playlistId == MusicRepository.REMOVED_OFFLINE_PLAYLIST_ID }
+            .forEach { tr -> removedArr.put(trackToJson(tr)) }
+        root.put("removedOfflineTracks", removedArr)
 
         val favArr = JSONArray()
         allTracks.filter { it.isFavorite }

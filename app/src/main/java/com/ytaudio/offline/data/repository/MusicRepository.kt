@@ -48,7 +48,7 @@ class MusicRepository(
 
     suspend fun getPendingTracks(playlistId: String?): List<TrackEntity> =
         if (playlistId != null) trackDao.getPendingForPlaylist(playlistId)
-        else trackDao.getPendingOrFailedTracks()
+        else trackDao.getPendingOrFailedTracks().filter { it.playlistId != REMOVED_OFFLINE_PLAYLIST_ID }
 
     suspend fun getTrackById(trackId: String): TrackEntity? = trackDao.getById(trackId)
 
@@ -217,22 +217,7 @@ class MusicRepository(
 
     suspend fun removeSingleTrackCache(trackId: String) {
         val track = trackDao.getById(trackId) ?: return
-        val oldAudio = track.localAudioPath
-        val oldThumb = track.localThumbPath
-        trackDao.upsert(
-            track.copy(
-                localAudioPath = null,
-                fileSizeBytes = 0L,
-                cacheProgress = 0,
-                cacheState = CacheState.PENDING,
-                errorMessage = null
-            )
-        )
-        val other = trackDao.findAnyCachedByVideoId(track.videoId)
-        if (other == null) {
-            cacheManager.deleteAudioIfUnreferenced(oldAudio, oldThumb)
-        }
-        cleanupOrphanedCacheFiles()
+        deleteDownloadedTracks(listOf(track.videoId))
     }
 
     suspend fun resetFailedForRetry(playlistId: String) {
@@ -419,35 +404,60 @@ class MusicRepository(
         var deletedCount = 0
         val audioPathsToDelete = linkedSetOf<String>()
         val thumbPathsToDelete = linkedSetOf<String>()
+        val affectedPlaylists = linkedSetOf<String>()
 
         db.withTransaction {
+            ensureRemovedOfflinePlaylist()
             for (videoId in uniqueVideoIds) {
                 val rows = trackDao.getTracksByVideoId(videoId)
                 if (rows.isEmpty()) continue
 
+                val template = rows.firstOrNull { it.playlistId != REMOVED_OFFLINE_PLAYLIST_ID } ?: rows.first()
                 val hadOfflineCopy = rows.any {
-                    it.playlistId == OFFLINE_DOWNLOADS_PLAYLIST_ID ||
-                        it.cacheState == CacheState.CACHED ||
-                        !it.localAudioPath.isNullOrBlank() ||
-                        !it.localThumbPath.isNullOrBlank()
+                    it.playlistId != REMOVED_OFFLINE_PLAYLIST_ID && (
+                        it.playlistId == OFFLINE_DOWNLOADS_PLAYLIST_ID ||
+                            it.cacheState == CacheState.CACHED ||
+                            !it.localAudioPath.isNullOrBlank() ||
+                            !it.localThumbPath.isNullOrBlank()
+                        )
                 }
                 rows.forEach { row ->
                     row.localAudioPath?.takeIf { it.isNotBlank() }?.let { audioPathsToDelete.add(it) }
                     row.localThumbPath?.takeIf { it.isNotBlank() }?.let { thumbPathsToDelete.add(it) }
+                    if (row.playlistId != REMOVED_OFFLINE_PLAYLIST_ID) {
+                        affectedPlaylists.add(row.playlistId)
+                        trackDao.deleteById(row.id)
+                    }
                 }
 
-                trackDao.deleteByPlaylistAndVideoId(OFFLINE_DOWNLOADS_PLAYLIST_ID, videoId)
-                trackDao.clearCacheByVideoId(videoId)
-                if (hadOfflineCopy) {
+                // Move metadata into dedicated hidden bucket so user playlists stay clean (no stuck sync banner)
+                val removedId = "${REMOVED_OFFLINE_PLAYLIST_ID}_${videoId}"
+                val nextOrder = trackDao.maxSortOrder(REMOVED_OFFLINE_PLAYLIST_ID) + 1
+                trackDao.upsert(
+                    template.copy(
+                        id = removedId,
+                        playlistId = REMOVED_OFFLINE_PLAYLIST_ID,
+                        localAudioPath = null,
+                        localThumbPath = null,
+                        codecInfo = null,
+                        bitrateKbps = 0,
+                        fileSizeBytes = 0L,
+                        cacheProgress = 0,
+                        cacheState = CacheState.PENDING,
+                        errorMessage = null,
+                        sortOrder = nextOrder
+                    )
+                )
+                affectedPlaylists.add(REMOVED_OFFLINE_PLAYLIST_ID)
+                if (hadOfflineCopy || rows.any { it.playlistId != REMOVED_OFFLINE_PLAYLIST_ID }) {
                     deletedCount++
                 }
             }
 
-            if (playlistDao.getById(OFFLINE_DOWNLOADS_PLAYLIST_ID) != null) {
-                playlistDao.updateTrackCount(
-                    OFFLINE_DOWNLOADS_PLAYLIST_ID,
-                    trackDao.getTracksForPlaylist(OFFLINE_DOWNLOADS_PLAYLIST_ID).size
-                )
+            affectedPlaylists.forEach { plId ->
+                if (playlistDao.getById(plId) != null) {
+                    playlistDao.updateTrackCount(plId, trackDao.getTracksForPlaylist(plId).size)
+                }
             }
         }
 
@@ -459,6 +469,88 @@ class MusicRepository(
         }
         cleanupOrphanedCacheFiles()
         return deletedCount
+    }
+
+    suspend fun restoreRemovedOfflineTracks(trackIds: List<String>): List<String> {
+        val uniqueIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return emptyList()
+
+        val restoredIds = mutableListOf<String>()
+        db.withTransaction {
+            ensureOfflineDownloadsPlaylist()
+            for (id in uniqueIds) {
+                val track = trackDao.getById(id) ?: continue
+                val targetId = "${OFFLINE_DOWNLOADS_PLAYLIST_ID}_${track.videoId}"
+                val nextOrder = trackDao.maxSortOrder(OFFLINE_DOWNLOADS_PLAYLIST_ID) + 1
+                trackDao.upsert(
+                    track.copy(
+                        id = targetId,
+                        playlistId = OFFLINE_DOWNLOADS_PLAYLIST_ID,
+                        localAudioPath = null,
+                        localThumbPath = null,
+                        fileSizeBytes = 0L,
+                        cacheProgress = 0,
+                        cacheState = CacheState.PENDING,
+                        errorMessage = null,
+                        sortOrder = nextOrder
+                    )
+                )
+                if (track.id != targetId) {
+                    trackDao.deleteById(track.id)
+                }
+                restoredIds.add(targetId)
+            }
+            if (playlistDao.getById(OFFLINE_DOWNLOADS_PLAYLIST_ID) != null) {
+                playlistDao.updateTrackCount(
+                    OFFLINE_DOWNLOADS_PLAYLIST_ID,
+                    trackDao.getTracksForPlaylist(OFFLINE_DOWNLOADS_PLAYLIST_ID).size
+                )
+            }
+            if (playlistDao.getById(REMOVED_OFFLINE_PLAYLIST_ID) != null) {
+                playlistDao.updateTrackCount(
+                    REMOVED_OFFLINE_PLAYLIST_ID,
+                    trackDao.getTracksForPlaylist(REMOVED_OFFLINE_PLAYLIST_ID).size
+                )
+            }
+        }
+        return restoredIds
+    }
+
+    suspend fun permanentlyDeleteRemovedOffline(trackIds: List<String>): Int {
+        val uniqueIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        var removed = 0
+        db.withTransaction {
+            for (id in uniqueIds) {
+                val tr = trackDao.getById(id) ?: continue
+                if (tr.playlistId == REMOVED_OFFLINE_PLAYLIST_ID) {
+                    trackDao.deleteById(tr.id)
+                    removed++
+                }
+            }
+            if (playlistDao.getById(REMOVED_OFFLINE_PLAYLIST_ID) != null) {
+                playlistDao.updateTrackCount(
+                    REMOVED_OFFLINE_PLAYLIST_ID,
+                    trackDao.getTracksForPlaylist(REMOVED_OFFLINE_PLAYLIST_ID).size
+                )
+            }
+        }
+        return removed
+    }
+
+    private suspend fun ensureRemovedOfflinePlaylist() {
+        if (playlistDao.getById(REMOVED_OFFLINE_PLAYLIST_ID) == null) {
+            playlistDao.upsert(
+                PlaylistEntity(
+                    id = REMOVED_OFFLINE_PLAYLIST_ID,
+                    sourceUrl = "local://removed-offline",
+                    title = "Đã xóa offline",
+                    uploader = "109 Hz",
+                    thumbnailUrl = null,
+                    trackCount = 0
+                )
+            )
+        }
     }
 
     suspend fun removeTracksCache(trackIds: List<String>): Int {
@@ -672,5 +764,6 @@ class MusicRepository(
 
     companion object {
         const val OFFLINE_DOWNLOADS_PLAYLIST_ID = "__offline_downloads__"
+        const val REMOVED_OFFLINE_PLAYLIST_ID = "__removed_offline__"
     }
 }

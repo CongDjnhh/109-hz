@@ -42,11 +42,16 @@ data class SyncStatus(
 
 class OfflineSyncService : Service() {
 
+    private data class SyncRequest(
+        val playlistId: String? = null,
+        val trackIds: List<String>? = null
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentJob: Job? = null
-    @Volatile private var activePlaylistId: String? = null
+    @Volatile private var activeRequest: SyncRequest? = null
     private val queueLock = Any()
-    private val pendingPlaylists = ArrayDeque<String?>()
+    private val pendingRequests = ArrayDeque<SyncRequest>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,7 +72,7 @@ class OfflineSyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
-                synchronized(queueLock) { pendingPlaylists.clear() }
+                synchronized(queueLock) { pendingRequests.clear() }
                 currentJob?.cancel()
                 currentJob = null
                 _syncState.value = SyncStatus()
@@ -89,18 +94,23 @@ class OfflineSyncService : Service() {
             }
         }
 
-        val requestedPlaylistId = intent?.getStringExtra(EXTRA_PLAYLIST_ID) ?: activePlaylistId
+        val explicitTrackIds = intent?.getStringArrayListExtra(EXTRA_TRACK_IDS)?.filter { it.isNotBlank() }?.distinct()
+        val requested = if (!explicitTrackIds.isNullOrEmpty()) {
+            SyncRequest(trackIds = explicitTrackIds)
+        } else {
+            SyncRequest(playlistId = intent?.getStringExtra(EXTRA_PLAYLIST_ID) ?: activeRequest?.playlistId)
+        }
         val shouldStartWorker: Boolean
         synchronized(queueLock) {
             val alreadyActive = currentJob?.isActive == true
             if (alreadyActive) {
-                if (requestedPlaylistId != activePlaylistId && requestedPlaylistId !in pendingPlaylists) {
-                    pendingPlaylists.addLast(requestedPlaylistId)
+                if (requested != activeRequest && requested !in pendingRequests) {
+                    pendingRequests.addLast(requested)
                 }
                 shouldStartWorker = false
             } else {
-                if (requestedPlaylistId !in pendingPlaylists) {
-                    pendingPlaylists.addLast(requestedPlaylistId)
+                if (requested !in pendingRequests) {
+                    pendingRequests.addLast(requested)
                 }
                 shouldStartWorker = true
             }
@@ -110,7 +120,7 @@ class OfflineSyncService : Service() {
             return START_NOT_STICKY
         }
 
-        startAsForeground("Đang chuẩn bị đồng bộ playlist offline...", 0, 0)
+        startAsForeground("Đang chuẩn bị đồng bộ offline...", 0, 0)
 
         currentJob = serviceScope.launch {
             val repo = (application as App).repository
@@ -120,21 +130,22 @@ class OfflineSyncService : Service() {
 
             try {
                 while (true) {
-                    val playlistId = synchronized(queueLock) {
-                        if (pendingPlaylists.isEmpty()) null else pendingPlaylists.removeFirst()
-                    }
-                    if (playlistId == null && lastPlaylistId != null) {
-                        break
-                    }
-                    // Handle explicit null ("sync all") only once if it was actually queued
-                    val hasMore = synchronized(queueLock) { pendingPlaylists.isNotEmpty() }
-                    activePlaylistId = playlistId
-                    lastPlaylistId = playlistId
+                    val req = synchronized(queueLock) {
+                        if (pendingRequests.isEmpty()) null else pendingRequests.removeFirst()
+                    } ?: break
+                    val hasMore = synchronized(queueLock) { pendingRequests.isNotEmpty() }
+                    activeRequest = req
+                    lastPlaylistId = req.playlistId
 
-                    if (playlistId != null) {
-                        repo.resetFailedForRetry(playlistId)
+                    val pending: List<TrackEntity> = if (!req.trackIds.isNullOrEmpty()) {
+                        // Single/explicit track recache: never sweep unrelated PENDING tracks in the playlist
+                        req.trackIds.mapNotNull { repo.getTrackById(it) }
+                    } else {
+                        if (req.playlistId != null) {
+                            repo.resetFailedForRetry(req.playlistId)
+                        }
+                        repo.getPendingTracks(req.playlistId)
                     }
-                    val pending = repo.getPendingTracks(playlistId)
                     if (pending.isEmpty()) {
                         if (!hasMore) break
                         continue
@@ -147,7 +158,7 @@ class OfflineSyncService : Service() {
                     _syncState.value = SyncStatus(
                         isRunning = true,
                         isPaused = false,
-                        playlistId = playlistId,
+                        playlistId = req.playlistId,
                         completedCount = 0,
                         totalCount = total,
                         currentTitle = pending.firstOrNull()?.title.orEmpty()
@@ -175,7 +186,7 @@ class OfflineSyncService : Service() {
                     lastDone = doneCount.get()
                     lastTotal = total
 
-                    val queueEmpty = synchronized(queueLock) { pendingPlaylists.isEmpty() }
+                    val queueEmpty = synchronized(queueLock) { pendingRequests.isEmpty() }
                     if (queueEmpty) break
                 }
 
@@ -272,6 +283,7 @@ class OfflineSyncService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 4102
         private const val EXTRA_PLAYLIST_ID = "playlist_id"
+        private const val EXTRA_TRACK_IDS = "track_ids"
         private const val ACTION_PAUSE = "com.ytaudio.offline.ACTION_PAUSE_SYNC"
         private const val ACTION_CANCEL = "com.ytaudio.offline.ACTION_CANCEL_SYNC"
 
@@ -281,6 +293,19 @@ class OfflineSyncService : Service() {
         fun startSync(context: Context, playlistId: String? = null) {
             val intent = Intent(context, OfflineSyncService::class.java).apply {
                 if (playlistId != null) putExtra(EXTRA_PLAYLIST_ID, playlistId)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startSyncTrack(context: Context, trackId: String) {
+            startSyncTracks(context, listOf(trackId))
+        }
+
+        fun startSyncTracks(context: Context, trackIds: List<String>) {
+            val clean = ArrayList(trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+            if (clean.isEmpty()) return
+            val intent = Intent(context, OfflineSyncService::class.java).apply {
+                putStringArrayListExtra(EXTRA_TRACK_IDS, clean)
             }
             ContextCompat.startForegroundService(context, intent)
         }
